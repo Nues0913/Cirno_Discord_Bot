@@ -13,7 +13,10 @@ export async function startBot(options: { handleSignals?: boolean; signal?: Abor
     const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
     client.commands = new Collection();
-    const cleanup = [registerVoiceEntrancePlayer(client), registerInteractions(client), registerReload(client, config), registerMentions(client)];
+    const cleanup = [registerVoiceEntrancePlayer(client), registerInteractions(client), registerReload(client, config)];
+    if (process.env.ASSISTANT_ENABLED?.trim().toLowerCase() !== 'false') {
+        cleanup.push(registerMentions(client));
+    }
     musicPlayer.initialize(client);
     const onReady = (ready: Client<true>) => logger.info(`Ready! Logged in as ${ready.user.tag}`);
     client.once(Events.ClientReady, onReady);

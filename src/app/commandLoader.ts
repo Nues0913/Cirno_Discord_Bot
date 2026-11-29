@@ -31,7 +31,10 @@ export async function loadCommands(client: Client, reload = false) {
 }
 export async function registerGlobalCommands(token: string, clientId: string, commands: ReturnType<BotCommand['data']['toJSON']>[]) {
     const rest = new REST({ version: '10' }).setToken(token);
-    logger.info('Started refreshing global application (/) commands.');
-    const registered = await rest.put(Routes.applicationCommands(clientId), { body: commands });
-    logger.info(`Successfully reloaded ${Array.isArray(registered) ? registered.length : commands.length} global application (/) commands.`);
+    const route = Routes.applicationCommands(clientId);
+    logger.info('Started registering Cirno global application (/) commands.');
+    for (const command of commands) {
+        await rest.post(route, { body: command });
+    }
+    logger.info(`Successfully registered ${commands.length} Cirno global application (/) commands.`);
 }

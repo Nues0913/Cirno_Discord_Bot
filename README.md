@@ -20,10 +20,8 @@ Discord 音樂機器人，提供本地／遠端播放、個人清單、進場音
 
 ### 1. 取得與建置
 
-`webGui` 分支包含可選網站：
-
 ```bash
-git clone --branch webGui https://github.com/dirtyroad0329/Cirno_Discord_Bot.git
+git clone https://github.com/Nues0913/Cirno_Discord_Bot.git
 cd Cirno_Discord_Bot
 npm ci
 npm run build
@@ -48,7 +46,13 @@ REMOTE_MUSIC_API_TOKEN=your_music_server_api_token
 npm start
 ```
 
-需要網站時，依[網站 README](web/README.md)安裝及建置，再用 `npm --prefix web start` 一起啟動 Bot 與網站。同一 Bot 請只執行一個程序。
+需要網站時，完成網站安裝及建置後，用 `npm --prefix web start` 一起啟動 Cirno 與網站。`npm start` 與合併入口擇一執行。見[網站 README](web/README.md)。
+
+### 與 Discord_Bot_LLM 共用 Discord 應用程式
+
+兩個後端可在各自的部署環境維持 Gateway 連線。共用 Token 與 Application ID 時，在 Cirno 根目錄的 `.env` 設定 `ASSISTANT_ENABLED=false` 並重啟，讓 LLM 後端處理聊天。單獨部署 Cirno 時，省略設定或使用 `ASSISTANT_ENABLED=true` 都會啟用 NVIDIA NIM 問答。啟動與 `!reload` 都逐筆註冊 Cirno 的 Slash Commands，並保留其他指令。
+
+共用前，Discord_Bot_LLM 也需改用逐筆註冊並忽略 Cirno 的互動。設定對照與驗收步驟見[共用應用程式部署](docs/bot-reference.md#共用-discord-應用程式部署)。
 
 ## 常用操作
 

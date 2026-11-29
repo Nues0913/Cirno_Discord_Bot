@@ -32,6 +32,14 @@ NVIDIA_API_KEY=your_nvidia_api_key
 TAVILY_API_KEY=your_tavily_api_key
 ```
 
+### 共用 Discord 應用程式部署
+
+Cirno 的 `TOKEN` 和 `CLIENT_ID` 分別對應 Discord_Bot_LLM 的 `DISCORD_TOKEN` 和 `DISCORD_CLIENT_ID`。兩個後端分別部署，各自連線到 Discord Gateway。與 LLM 一起部署時，在 Cirno 根目錄 `.env` 設定 `ASSISTANT_ENABLED=false` 後重啟 Cirno，讓 LLM 處理聊天。Cirno 每次啟動及 `!reload` 都以單筆 `POST` 更新自己的全域指令，並保留其他全域指令。Slash Command 與自動完成依各後端擁有的頂層指令名稱分派，元件與表單依 `customId` 分派。新增互動時，兩邊需使用各自的名稱及 `customId`。
+
+目前 Discord_Bot_LLM 啟動時仍會整批覆寫全域指令，設定 `DISCORD_DEV_GUILD_ID` 時則覆寫該伺服器的指令；它也會回覆未知 Slash Command。共用前需要部署已改為逐筆註冊且會略過未知指令的 LLM 版本。見 [Discord_Bot_LLM 的註冊與事件處理](https://github.com/MiLong9487/Discord_Bot_LLM/blob/2fdb95b975eb30b3438113eee8463957482aa396/src/discord/bot.ts)。
+
+兩邊啟動後，先確認 `/music` 與 `/status` 都出現在指令選單且每次只收到各自後端的回覆，再由 `TESTER_ID` 指定的帳號送出 `!reload`，重測這兩條指令。提及 Bot 確認聊天由 LLM 回覆，並測試 `/music` 或 `/playlist` 自動完成、播放器按鈕及 `/copymanager add` 表單。
+
 
 ## 音樂播放器（本地與遠端）
 
@@ -114,7 +122,7 @@ Bot 只會以 Discord interaction 的使用者 ID 呼叫清單 API；Server 驗�
 
 清單保存於 Server 的 SQLite；請備份並持久掛載 Server 的 DB 目錄。本地音檔仍在 Bot 主機，Server 只保存收藏參照，不會將本地音檔上傳。換 Bot 主機或移動本地曲庫後，可能需要重新加入本地收藏。
 
-這次包含播放器核心變更，請執行 `npm run build` 並重新啟動 Bot，啟動時會註冊新增的 `/playlist` 及更新後的 `/music`。全球指令更新可能需要等候 Discord 同步；`!reload` 只更新指令模組，不能替代本次重新啟動。
+修改播放器核心後，請執行 `npm run build` 並重新啟動 Bot。啟動與 `!reload` 都會註冊 Cirno 的全域指令，指令更新可能需要等候 Discord 同步。
 
 `npm test` 包含後端設定必填及禁止本地清單儲存、個人清單指令互動、佇列與播放器控制，以及真實 FFmpeg 的本地／遠端串流／下載跳轉測試。測試使用暫存資料與本機模擬曲庫，不會登入 Discord 或修改正式曲庫。新增遠端清單用戶端測試涵蓋專用驗證、版本傳送、錯誤不重試、資料隔離。
 
@@ -171,9 +179,12 @@ REMOTE_MUSIC_BUFFER_SECONDS=3
 在 `.env` 設定以下環境變數：
 
 ```dotenv
+ASSISTANT_ENABLED=true
 NVIDIA_API_KEY=your_nvidia_api_key
 TAVILY_API_KEY=your_tavily_api_key
 ```
+
+`ASSISTANT_ENABLED` 預設啟用。若由另一個後端處理聊天，設定 `ASSISTANT_ENABLED=false` 並重啟；停用時可省略這兩個 API 金鑰。
 
 啟動 bot 後，在 Discord 訊息中提及 bot 並附上問題，即會透過 NVIDIA NIM 的 GPT-OSS 20B 產生串流回覆。遇到最新資訊、時效性內容或明確要求搜尋時，模型若知道官方來源就直接讀取該 HTTPS 網頁或 API；不知道來源時才呼叫 Tavily 搜尋，答案會附上來源連結。
 

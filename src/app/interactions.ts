@@ -5,20 +5,20 @@ import { isInteractionResponseUnavailable, logInteractionError } from '../shared
 const registrations = new WeakMap<Client, () => void>();
 
 async function dispatchInteraction(client: Client, interaction: Interaction): Promise<void> {
+    if (interaction.isChatInputCommand()) {
+        const command = client.commands.get(interaction.commandName);
+        if (!command) return;
+        await command.execute(interaction);
+        logger.info(`execute command: ${command.data.name}, user: ${interaction.user.tag}`);
+        return;
+    }
+    if (interaction.isAutocomplete()) {
+        await client.commands.get(interaction.commandName)?.handleInteraction?.(interaction);
+        return;
+    }
     for (const command of client.commands.values()) {
         if (command.handleInteraction && await command.handleInteraction(interaction)) return;
     }
-    if (!interaction.isChatInputCommand()) return;
-    const command = client.commands.get(interaction.commandName);
-    if (!command) {
-        logger.warn(`No command matching ${interaction.commandName} was found; refresh Discord application commands.`);
-        const payload = { content: '此指令已更新，請重新開啟指令選單後再試。', flags: MessageFlags.Ephemeral as const };
-        if (interaction.replied || interaction.deferred) await interaction.followUp(payload);
-        else await interaction.reply(payload);
-        return;
-    }
-    await command.execute(interaction);
-    logger.info(`execute command: ${command.data.name}, user: ${interaction.user.tag}`);
 }
 export function registerInteractions(client: Client): () => void {
     const existing = registrations.get(client);

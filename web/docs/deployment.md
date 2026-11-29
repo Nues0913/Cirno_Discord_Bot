@@ -18,6 +18,10 @@ WEB_AUTH_DB_PATH=/var/lib/cirno-web/auth.sqlite
 
 先建立只有服務使用者可存取的認證資料目錄，並將 `.env`／DB 權限設為 `0600`。如果採用 `/var/lib/cirno-web`，應由 `cirno` 擁有且目錄權限為 `0700`。不要把持久資料掛在 `web/dist`；不要把 Nginx 的靜態 root 指向整個 `web/`。
 
+### 與 Discord_Bot_LLM 共用應用程式
+
+在 Bot 根目錄 `.env` 加上 `ASSISTANT_ENABLED=false` 後重啟 Cirno 網站服務。合併入口會載入這份設定。LLM 後端可在獨立部署環境維持自己的 Gateway 連線。兩端的設定、相容性前提與驗收見[共用應用程式部署](../../docs/bot-reference.md#共用-discord-應用程式部署)。
+
 ## Nginx
 
 [`nginx.conf.example`](../deploy/nginx.conf.example)保留 `/web/` 路徑、關閉 SSE／音訊代理緩衝與快取，並保留 Cookie、Origin 及 Range 等原請求標頭。修改網域、TLS 憑證與後端埠後才安裝；服務只綁 loopback，由 Nginx 提供 HTTPS。HTTP `/web/api/health` 是網站回應檢查，不應獨自觸發 Bot 重啟。
@@ -35,7 +39,7 @@ sudo systemctl reload nginx
 
 ## systemd 與程序監督
 
-[`cirno-web.service.example`](../deploy/cirno-web.service.example)啟動可選 IPC 監督入口。先停止既有 Bot service／PM2／手動程序，確認同一 Bot 不再有其他執行個體，再安裝範例：
+可使用 `cirno-web.service.example` 啟動可選 IPC 監督入口。安裝前先停止既有 Cirno service／PM2／手動程序。見 [systemd 服務範例](../deploy/cirno-web.service.example)。
 
 ```bash
 sudo install -m 0644 web/deploy/cirno-web.service.example /etc/systemd/system/cirno-web.service
