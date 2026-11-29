@@ -20,7 +20,7 @@ WEB_AUTH_DB_PATH=/var/lib/cirno-web/auth.sqlite
 
 ### 與 Discord_Bot_LLM 共用應用程式
 
-在 Bot 根目錄 `.env` 加上 `ASSISTANT_ENABLED=false` 後重啟 Cirno 網站服務。合併入口會載入這份設定。LLM 後端可在獨立部署環境維持自己的 Gateway 連線。兩端的設定、相容性前提與驗收見[共用應用程式部署](../../docs/bot-reference.md#共用-discord-應用程式部署)。
+Cirno 與網站使用同一個 Cirno Gateway 連線，Discord_Bot_LLM 可獨立部署並維持自己的連線。兩端的設定、相容性前提與驗收見[共用應用程式部署](../../docs/bot-reference.md#共用-discord-應用程式部署)。
 
 ## Nginx
 

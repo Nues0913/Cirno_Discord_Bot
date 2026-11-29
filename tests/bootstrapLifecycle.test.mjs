@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, test, mock } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, getEventListeners } from 'node:events';
 
@@ -36,7 +36,6 @@ mock.module('../dist/app/commandLoader.js', { namedExports: {
 } });
 mock.module('../dist/app/interactions.js', { namedExports: { registerInteractions: register('interactions') } });
 mock.module('../dist/app/reload.js', { namedExports: { registerReload: register('reload') } });
-mock.module('../dist/features/assistant/presentation/mentions.js', { namedExports: { registerMentions: register('mentions') } });
 mock.module('../dist/features/voice/entrancePlayer.js', { namedExports: { registerVoiceEntrancePlayer: register('voice') } });
 mock.module('../dist/features/music/playback/player.js', { namedExports: { musicPlayer: {
     initialize: client => { state.initializedClient = client; },
@@ -47,13 +46,6 @@ mock.module('../dist/shared/logging/logger.js', { defaultExport: {
 } });
 const { startBot } = await import('../dist/app/bootstrap.js');
 
-const originalAssistantEnabled = process.env.ASSISTANT_ENABLED;
-beforeEach(() => { delete process.env.ASSISTANT_ENABLED; });
-afterEach(() => {
-    if (originalAssistantEnabled === undefined) delete process.env.ASSISTANT_ENABLED;
-    else process.env.ASSISTANT_ENABLED = originalAssistantEnabled;
-});
-
 function reset() {
     state = { registered: [], disposed: [], loginTokens: [], destroyCalls: 0, shutdownCalls: 0, errors: [] };
     return state;
@@ -61,8 +53,8 @@ function reset() {
 function signalListeners() {
     return { term: process.listeners('SIGTERM'), int: process.listeners('SIGINT') };
 }
-function assertStopped(current, features = ['voice', 'interactions', 'reload', 'mentions']) {
-    assert.deepEqual(current.disposed, features);
+function assertStopped(current) {
+    assert.deepEqual(current.disposed, ['voice', 'interactions', 'reload']);
     assert.equal(current.shutdownCalls, 1);
     assert.equal(current.destroyCalls, 1);
     assert.equal(current.client.listenerCount('ready'), 0);
@@ -81,7 +73,9 @@ test('default startup owns both signals and a signal or repeated stop cleans up 
     assert.equal(current.initializedClient, bot.client);
     assert.equal(current.loadedClient, bot.client);
     assert.ok(bot.client.commands instanceof Map);
-    assert.deepEqual(current.registered, ['voice', 'interactions', 'reload', 'mentions']);
+    assert.deepEqual(current.registered, ['voice', 'interactions', 'reload']);
+    assert.deepEqual(current.registration.at(-1), ['command']);
+    assert.equal(current.loginCompleted, true);
     const after = signalListeners();
     assert.equal(after.term.length, before.term.length + 1);
     assert.equal(after.int.length, before.int.length + 1);
@@ -91,19 +85,6 @@ test('default startup owns both signals and a signal or repeated stop cleans up 
     after.term.at(-1)(); bot.stop(); bot.stop();
     assertStopped(current);
     assert.deepEqual(signalListeners(), before);
-});
-
-test('ASSISTANT_ENABLED=false skips mentions and keeps the other features active', async t => {
-    const current = reset();
-    process.env.ASSISTANT_ENABLED = 'false';
-    const bot = await startBot({ handleSignals: false }); t.after(bot.stop);
-    const features = ['voice', 'interactions', 'reload'];
-    assert.deepEqual(current.registered, features);
-    assert.equal(current.initializedClient, bot.client);
-    assert.deepEqual(current.registration.at(-1), ['command']);
-    assert.equal(current.loginCompleted, true);
-    bot.stop(); bot.stop();
-    assertStopped(current, features);
 });
 
 test('external lifecycle ownership does not register or remove the host signal handlers', async t => {

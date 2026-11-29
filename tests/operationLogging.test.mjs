@@ -16,7 +16,6 @@ const { completePlaylist } = await import('../dist/features/playlists/presentati
 const { playlists } = await import('../dist/features/playlists/store.js');
 const { remoteMusicApiSettings } = await import('../dist/shared/http/musicApi.js');
 const { searchRemoteSongs, getRemoteSong } = await import('../dist/features/music/library/remoteLibrary.js');
-const { streamCompletion } = await import('../dist/features/assistant/providerClient.js');
 const owner = '123456789012345678';
 
 function assertLogged(error, level) {
@@ -108,15 +107,6 @@ test('absent or invalid API settings are WARN without exposing the configured UR
     process.env.REMOTE_MUSIC_API_URL = 'https://secret:password@example.com';
     assert.throws(remoteMusicApiSettings, error => { assertLogged(error, 'warn'); return true; });
     assert.doesNotMatch(JSON.stringify(logged), /secret|password/);
-});
-
-test('an unconfigured assistant API key logs WARN before making a network request', async t => {
-    const saved = process.env.NVIDIA_API_KEY;
-    delete process.env.NVIDIA_API_KEY;
-    t.after(() => { if (saved === undefined) delete process.env.NVIDIA_API_KEY; else process.env.NVIDIA_API_KEY = saved; });
-    const fetcher = t.mock.method(globalThis, 'fetch', async () => { throw new Error('must not fetch'); });
-    await assert.rejects(streamCompletion([]), error => { assertLogged(error, 'warn'); return true; });
-    assert.equal(fetcher.mock.callCount(), 0);
 });
 
 test('playlist HTTP user conflicts are INFO; auth, unavailable routes and server failures remain ERROR', async t => {

@@ -1,13 +1,13 @@
 # Cirno Discord Bot
 
-Discord 音樂機器人，提供本地／遠端播放、個人清單、進場音效、複製文管理與 AI 問答，可搭配網頁播放器使用。
+Discord 音樂機器人，提供本地／遠端播放、個人清單、進場音效及複製文管理，可搭配網頁播放器使用。
 
 ## 功能
 
 - **音樂播放**：搜尋曲庫、共用佇列、進度、音量、循環及隨機播放。
 - **個人清單**：每人 20 份、每份 100 首，支援本地與遠端歌曲。
 - **語音進場音效**：監聽指定頻道，依序播放本地音檔。
-- **複製文與 AI**：搜尋／管理複製文，NVIDIA NIM 問答與 Tavily 聯網搜尋。
+- **複製文搜尋與管理**
 - **可選網站**：搜尋、編輯清單、瀏覽器播放與 Discord 語音控制。
 
 ## 環境需求
@@ -50,7 +50,7 @@ npm start
 
 ### 與 Discord_Bot_LLM 共用 Discord 應用程式
 
-兩個後端可在各自的部署環境維持 Gateway 連線。共用 Token 與 Application ID 時，在 Cirno 根目錄的 `.env` 設定 `ASSISTANT_ENABLED=false` 並重啟，讓 LLM 後端處理聊天。單獨部署 Cirno 時，省略設定或使用 `ASSISTANT_ENABLED=true` 都會啟用 NVIDIA NIM 問答。啟動與 `!reload` 都逐筆註冊 Cirno 的 Slash Commands，並保留其他指令。
+兩個後端可共用 Token 與 Application ID，並在各自的部署環境維持 Gateway 連線。聊天由 Discord_Bot_LLM 處理。啟動與 `!reload` 都逐筆註冊 Cirno 的 Slash Commands，並保留其他指令。
 
 共用前，Discord_Bot_LLM 也需改用逐筆註冊並忽略 Cirno 的互動。設定對照與驗收步驟見[共用應用程式部署](docs/bot-reference.md#共用-discord-應用程式部署)。
 
@@ -66,7 +66,6 @@ npm start
 | `/music pause`、`/music resume`、`/music skip`、`/music stop` | 暫停、繼續、跳曲與停止 |
 | `/playlist create`、`/playlist list`、`/playlist play` | 建立、查看與播放個人清單 |
 | `/copyessay`、`/copymanager` | 查詢與管理複製文 |
-| 提及 Bot 並附上問題 | AI 問答，需設定模型 API 金鑰 |
 
 完整參數、權限、播放規則及環境變數見[操作參考](docs/bot-reference.md)。
 
