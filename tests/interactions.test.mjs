@@ -7,11 +7,15 @@ const logged = [];
 mock.module('../dist/shared/logging/logger.js', { defaultExport: {
     info: () => {}, error: (...args) => logged.push(args), warn: (...args) => logged.push(args),
 } });
+mock.module('../dist/features/copyessay/store.js', { namedExports: {
+    add: async title => ({ id: 1, title }), getAll: async () => [], remove: async () => false,
+} });
 const { registerInteractions } = await import('../dist/app/interactions.js');
 const { handleMusicInteraction } = await import('../dist/features/music/presentation/commands.js');
 const { handlePlaylistInteraction } = await import('../dist/features/playlists/presentation/commands.js');
 const { completePlaylist } = await import('../dist/features/playlists/presentation/autocomplete.js');
 const { browsers } = await import('../dist/features/music/presentation/browserState.js');
+const { handleInteraction: handleCopyManagerInteraction } = await import('../dist/commands/copyManager/index.js');
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function callbackError(code) {
@@ -24,6 +28,7 @@ function fixture(t, execute) {
     t.after(registerInteractions(client));
     const interaction = { commandName: 'fixture', user: { tag: 'fixture' },
         isChatInputCommand: () => true, isRepliable: () => true,
+        isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false, isModalSubmit: () => false,
         replied: false, deferred: false, reply: t.mock.fn(async () => {}), followUp: t.mock.fn(async () => {}) };
     return { client, interaction };
 }
@@ -73,13 +78,63 @@ test('a rejected error notification is not retried', async t => {
     assert.equal(interaction.followUp.mock.callCount(), 0);
 });
 
-test('removed commands receive one ephemeral update notice instead of an unacknowledged interaction', async t => {
+test('foreign slash commands and autocomplete never reach Cirno handlers or acknowledge the interaction', async t => {
+    const execute = t.mock.fn(async () => {});
+    const handle = t.mock.fn(async () => true);
+    const { client, interaction } = fixture(t, execute);
+    client.commands.get('fixture').handleInteraction = handle;
+    const deferReply = t.mock.fn(async () => {});
+    const respond = t.mock.fn(async () => {});
+    const foreign = { ...interaction, commandName: 'status', deferReply, respond };
+    for (const deferred of [false, true]) {
+        client.emit(Events.InteractionCreate, { ...foreign, deferred });
+    }
+    client.emit(Events.InteractionCreate, { ...foreign, isChatInputCommand: () => false, isAutocomplete: () => true });
+    await flush();
+    assert.equal(execute.mock.callCount(), 0);
+    assert.equal(handle.mock.callCount(), 0);
+    assert.equal(interaction.reply.mock.callCount(), 0);
+    assert.equal(deferReply.mock.callCount(), 0);
+    assert.equal(interaction.followUp.mock.callCount(), 0);
+    assert.equal(respond.mock.callCount(), 0);
+});
+
+test('owned autocomplete is routed to the matching command', async t => {
     const { client, interaction } = fixture(t, async () => {});
-    interaction.commandName = 'removed';
-    client.emit(Events.InteractionCreate, interaction); await flush();
+    const otherHandler = t.mock.fn(async () => true);
+    client.commands.get('fixture').handleInteraction = otherHandler;
+    client.commands.set('playlist', { handleInteraction: handlePlaylistInteraction });
+    const respond = t.mock.fn(async () => {});
+    client.emit(Events.InteractionCreate, { ...interaction, commandName: 'playlist',
+        isChatInputCommand: () => false, isAutocomplete: () => true,
+        options: { getFocused: () => ({ name: 'entry', value: '' }), getString: () => null }, respond });
+    await flush();
+    assert.equal(otherHandler.mock.callCount(), 0);
+    assert.deepEqual(respond.mock.calls.map(call => call.arguments[0]), [[]]);
+});
+
+test('foreign components are ignored and the copy manager modal still responds', async t => {
+    const { client, interaction } = fixture(t, async () => {});
+    client.commands = new Map([['music', { handleInteraction: handleMusicInteraction }],
+        ['playlist', { handleInteraction: handlePlaylistInteraction }],
+        ['copymanager', { handleInteraction: handleCopyManagerInteraction }]]);
+    const deferUpdate = t.mock.fn(async () => {});
+    const deferReply = t.mock.fn(async () => {});
+    for (const type of ['isButton', 'isStringSelectMenu', 'isModalSubmit']) {
+        client.emit(Events.InteractionCreate, { ...interaction, isChatInputCommand: () => false,
+            customId: 'llm:controls', [type]: () => true, deferUpdate, deferReply });
+    }
+    await flush();
+    assert.equal(deferUpdate.mock.callCount(), 0);
+    assert.equal(deferReply.mock.callCount(), 0);
+    assert.equal(interaction.reply.mock.callCount(), 0);
+    assert.equal(interaction.followUp.mock.callCount(), 0);
+
+    client.emit(Events.InteractionCreate, { ...interaction, isChatInputCommand: () => false,
+        isModalSubmit: () => true, customId: 'copymanager:add', fields: { getTextInputValue: () => 'fixture' } });
+    await flush();
     assert.equal(interaction.reply.mock.callCount(), 1);
-    assert.match(interaction.reply.mock.calls[0].arguments[0].content, /指令已更新/);
-    assert.equal(interaction.reply.mock.calls[0].arguments[0].flags, 64);
+    assert.match(interaction.reply.mock.calls[0].arguments[0].content, /已新增複製文 #1/);
 });
 
 test('music and playlist buttons stop after Discord rejects their acknowledgement', async t => {
@@ -102,7 +157,7 @@ test('music and playlist buttons stop after Discord rejects their acknowledgemen
 test('a stale music menu whose error reply is rejected does not cause another global reply', async t => {
     const { client, interaction } = fixture(t, async () => {});
     client.commands = new Map([['music', { handleInteraction: handleMusicInteraction }]]);
-    Object.assign(interaction, { customId: 'musicbrowse:expired:next', guildId: 'guild', guild: {},
+    Object.assign(interaction, { customId: 'musicbrowse:expired:next', guildId: 'guild', guild: {}, isChatInputCommand: () => false,
         isAutocomplete: () => false, isButton: () => true, isStringSelectMenu: () => false,
         reply: t.mock.fn(async () => { throw callbackError(40060); }) });
     client.emit(Events.InteractionCreate, interaction); await flush();

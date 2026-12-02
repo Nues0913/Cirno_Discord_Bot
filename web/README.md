@@ -23,10 +23,10 @@ Cirno Discord Bot 的網頁播放器，提供曲庫搜尋、個人播放清單�
 
 ### 1. 取得與建置
 
-網站位於 **`webGui` 分支**。以下指令均在 Bot 專案根目錄執行：
+以下指令均在 Bot 專案根目錄執行：
 
 ```bash
-git clone --branch webGui https://github.com/dirtyroad0329/Cirno_Discord_Bot.git
+git clone https://github.com/Nues0913/Cirno_Discord_Bot.git
 cd Cirno_Discord_Bot
 npm ci
 npm run build
@@ -61,7 +61,7 @@ npm --prefix web start
 
 本機入口：**http://127.0.0.1:3100/web/**。
 
-此入口會一起啟動 Bot 與網站；同一 Bot 請只執行一個程序。單獨啟動 Bot 使用根目錄 `npm start`。
+此入口會一起啟動 Cirno 與網站。只需 Cirno 時使用根目錄的 `npm start`，兩個入口擇一執行。另一個 LLM 後端依共用應用程式指南部署。見[共用應用程式部署](../docs/bot-reference.md#共用-discord-應用程式部署)。
 
 ## 必要設定
 

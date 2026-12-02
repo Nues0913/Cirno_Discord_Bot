@@ -2,9 +2,9 @@
 
 日常安裝與啟動見[專案 README](../README.md)。本文件保留完整指令、播放規則、環境變數與功能說明。
 
-[音樂播放器](#音樂播放器本地與遠端) · [個人清單](#個人播放清單) · [進場音效](#偵測語音頻道福音傳播) · [遠端曲庫](#遠端音樂曲庫) · [複製文](#複製文管理) · [AI 問答](#nvidia-nim--gpt-oss-20b--聯網搜尋)
+[音樂播放器](#音樂播放器本地與遠端) · [個人清單](#個人播放清單) · [進場音效](#偵測語音頻道福音傳播) · [遠端曲庫](#遠端音樂曲庫) · [複製文](#複製文管理)
 
-Cirno Discord Bot 是一個 Discord 機器人，提供偵測語音頻道福音傳播(爛音樂)、預設使用遠端曲庫的音樂播放器、音樂資料庫串聯、複製文管理，以及 線上語言模型串聯功能。
+Cirno Discord Bot 提供語音頻道進場音效、預設使用遠端曲庫的音樂播放器、個人播放清單及複製文管理。
 
 
 ## 安裝與啟動
@@ -28,9 +28,15 @@ npm start
 TOKEN=your_discord_bot_token
 CLIENT_ID=your_discord_application_id
 TESTER_ID=your_discord_user_id
-NVIDIA_API_KEY=your_nvidia_api_key
-TAVILY_API_KEY=your_tavily_api_key
 ```
+
+### 共用 Discord 應用程式部署
+
+Cirno 的 `TOKEN` 和 `CLIENT_ID` 分別對應 Discord_Bot_LLM 的 `DISCORD_TOKEN` 和 `DISCORD_CLIENT_ID`。兩個後端分別部署，各自連線到 Discord Gateway。Discord_Bot_LLM 負責聊天。Cirno 每次啟動及 `!reload` 都以單筆 `POST` 更新自己的全域指令，並保留其他全域指令。Slash Command 與自動完成依各後端擁有的頂層指令名稱分派，元件與表單依 `customId` 分派。新增互動時，兩邊需使用各自的名稱及 `customId`。
+
+目前 Discord_Bot_LLM 啟動時仍會整批覆寫全域指令，設定 `DISCORD_DEV_GUILD_ID` 時則覆寫該伺服器的指令；它也會回覆未知 Slash Command。共用前需要部署已改為逐筆註冊且會略過未知指令的 LLM 版本。見 [Discord_Bot_LLM 的註冊與事件處理](https://github.com/MiLong9487/Discord_Bot_LLM/blob/2fdb95b975eb30b3438113eee8463957482aa396/src/discord/bot.ts)。
+
+兩邊啟動後，先確認 `/music` 與 `/status` 都出現在指令選單且每次只收到各自後端的回覆，再由 `TESTER_ID` 指定的帳號送出 `!reload`，重測這兩條指令。提及 Bot 確認聊天由 LLM 回覆，並測試 `/music` 或 `/playlist` 自動完成、播放器按鈕及 `/copymanager add` 表單。
 
 
 ## 音樂播放器（本地與遠端）
@@ -114,7 +120,7 @@ Bot 只會以 Discord interaction 的使用者 ID 呼叫清單 API；Server 驗�
 
 清單保存於 Server 的 SQLite；請備份並持久掛載 Server 的 DB 目錄。本地音檔仍在 Bot 主機，Server 只保存收藏參照，不會將本地音檔上傳。換 Bot 主機或移動本地曲庫後，可能需要重新加入本地收藏。
 
-這次包含播放器核心變更，請執行 `npm run build` 並重新啟動 Bot，啟動時會註冊新增的 `/playlist` 及更新後的 `/music`。全球指令更新可能需要等候 Discord 同步；`!reload` 只更新指令模組，不能替代本次重新啟動。
+修改播放器核心後，請執行 `npm run build` 並重新啟動 Bot。啟動與 `!reload` 都會註冊 Cirno 的全域指令，指令更新可能需要等候 Discord 同步。
 
 `npm test` 包含後端設定必填及禁止本地清單儲存、個人清單指令互動、佇列與播放器控制，以及真實 FFmpeg 的本地／遠端串流／下載跳轉測試。測試使用暫存資料與本機模擬曲庫，不會登入 Discord 或修改正式曲庫。新增遠端清單用戶端測試涵蓋專用驗證、版本傳送、錯誤不重試、資料隔離。
 
@@ -166,66 +172,11 @@ REMOTE_MUSIC_BUFFER_SECONDS=3
 | `/copymanager list` | 私下列出所有複製文 |
 
 
-## NVIDIA NIM / GPT-OSS 20B + 聯網搜尋
-
-在 `.env` 設定以下環境變數：
-
-```dotenv
-NVIDIA_API_KEY=your_nvidia_api_key
-TAVILY_API_KEY=your_tavily_api_key
-```
-
-啟動 bot 後，在 Discord 訊息中提及 bot 並附上問題，即會透過 NVIDIA NIM 的 GPT-OSS 20B 產生串流回覆。遇到最新資訊、時效性內容或明確要求搜尋時，模型若知道官方來源就直接讀取該 HTTPS 網頁或 API；不知道來源時才呼叫 Tavily 搜尋，答案會附上來源連結。
-
-`TAVILY_API_KEY` 未設定時，一般問答仍可使用，但聯網搜尋會回報未設定，不會假裝已搜尋。可在 [Tavily](https://app.tavily.com/) 申請免費 API key。
-
-可選設定：
-
-```dotenv
-# 預設：openai/gpt-oss-20b
-NVIDIA_NIM_MODEL=openai/gpt-oss-20b
-
-# 預設：1024
-NVIDIA_NIM_MAX_TOKENS=1024
-
-# 串流請求逾時毫秒數，預設：180000
-NVIDIA_NIM_TIMEOUT_MS=180000
-
-# 搜尋逾時毫秒數，預設：20000
-WEB_SEARCH_TIMEOUT_MS=20000
-
-# 直接讀取官方網頁/API 的整體逾時（含 DNS／redirect／body）與大小限制
-DIRECT_FETCH_TIMEOUT_MS=15000
-DIRECT_FETCH_MAX_BYTES=1000000
-
-# 搜尋模式：auto、always、off；預設：auto
-WEB_SEARCH_MODE=auto
-
-# Tavily 搜尋速度／品質：ultra-fast、fast、basic、advanced；預設：fast
-TAVILY_SEARCH_DEPTH=fast
-
-# 每次搜尋結果數，預設：5，最大：10
-TAVILY_MAX_RESULTS=5
-
-# 一次回答最多搜尋輪數，預設：2，最大：5
-NVIDIA_NIM_MAX_TOOL_ROUNDS=2
-
-# Kimi K3 推理強度：low、high、max；預設：low（最快）
-NVIDIA_NIM_REASONING_EFFORT=low
-
-# 自訂 system prompt
-NVIDIA_NIM_SYSTEM_PROMPT=You are a helpful Discord assistant.
-
-# 若使用自行部署的 NIM，可覆寫 API URL
-NVIDIA_NIM_URL=https://integrate.api.nvidia.com/v1/chat/completions
-```
-
-
 ## 程式架構
 
-停止 Bot 會取消進行中的 AI 模型／工具請求並停止後續回覆；語音初次連線期間也可透過已授權的停止操作立即取消。遠端清單解析會共用相同歌曲的 metadata 查詢並保留重複項目與原順序，每次解析以約 125 ms 間隔啟動新的歌曲查詢；唯讀歌曲 API 遇到 429 最多額外重試兩次，仍受原請求總逾時限制。
+語音初次連線期間可透過已授權的停止操作立即取消。遠端清單解析會共用相同歌曲的 metadata 查詢並保留重複項目與原順序，每次解析以約 125 ms 間隔啟動新的歌曲查詢；唯讀歌曲 API 遇到 429 最多額外重試兩次，仍受原請求總逾時限制。
 
-`npm run check:production` 在暫存目錄驗證僅安裝 production dependencies 時仍能載入 logger；此檢查略過 FFmpeg 安裝腳本，不代表完整 Discord 啟動測試。網頁擷取的真實 TLS 回歸測試需要 OpenSSL。
+`npm run check:production` 在暫存目錄驗證僅安裝 production dependencies 時仍能載入 logger，並略過 FFmpeg 安裝腳本。
 
 模組責任、依賴方向、資源所有權與驗證方式見 [架構說明](architecture.md)。
 

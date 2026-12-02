@@ -2,7 +2,6 @@ import { Client, Collection, Events, GatewayIntentBits } from 'discord.js';
 import { loadCommands, registerGlobalCommands } from './commandLoader.js';
 import { registerInteractions } from './interactions.js';
 import { registerReload } from './reload.js';
-import { registerMentions } from '../features/assistant/presentation/mentions.js';
 import { registerVoiceEntrancePlayer } from '../features/voice/entrancePlayer.js';
 import { musicPlayer } from '../features/music/playback/player.js';
 import logger from '../shared/logging/logger.js';
@@ -13,7 +12,7 @@ export async function startBot(options: { handleSignals?: boolean; signal?: Abor
     const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
     client.commands = new Collection();
-    const cleanup = [registerVoiceEntrancePlayer(client), registerInteractions(client), registerReload(client, config), registerMentions(client)];
+    const cleanup = [registerVoiceEntrancePlayer(client), registerInteractions(client), registerReload(client, config)];
     musicPlayer.initialize(client);
     const onReady = (ready: Client<true>) => logger.info(`Ready! Logged in as ${ready.user.tag}`);
     client.once(Events.ClientReady, onReady);

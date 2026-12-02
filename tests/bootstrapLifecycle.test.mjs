@@ -36,7 +36,6 @@ mock.module('../dist/app/commandLoader.js', { namedExports: {
 } });
 mock.module('../dist/app/interactions.js', { namedExports: { registerInteractions: register('interactions') } });
 mock.module('../dist/app/reload.js', { namedExports: { registerReload: register('reload') } });
-mock.module('../dist/features/assistant/presentation/mentions.js', { namedExports: { registerMentions: register('mentions') } });
 mock.module('../dist/features/voice/entrancePlayer.js', { namedExports: { registerVoiceEntrancePlayer: register('voice') } });
 mock.module('../dist/features/music/playback/player.js', { namedExports: { musicPlayer: {
     initialize: client => { state.initializedClient = client; },
@@ -55,7 +54,7 @@ function signalListeners() {
     return { term: process.listeners('SIGTERM'), int: process.listeners('SIGINT') };
 }
 function assertStopped(current) {
-    assert.deepEqual(current.disposed, ['voice', 'interactions', 'reload', 'mentions']);
+    assert.deepEqual(current.disposed, ['voice', 'interactions', 'reload']);
     assert.equal(current.shutdownCalls, 1);
     assert.equal(current.destroyCalls, 1);
     assert.equal(current.client.listenerCount('ready'), 0);
@@ -74,7 +73,9 @@ test('default startup owns both signals and a signal or repeated stop cleans up 
     assert.equal(current.initializedClient, bot.client);
     assert.equal(current.loadedClient, bot.client);
     assert.ok(bot.client.commands instanceof Map);
-    assert.deepEqual(current.registered, ['voice', 'interactions', 'reload', 'mentions']);
+    assert.deepEqual(current.registered, ['voice', 'interactions', 'reload']);
+    assert.deepEqual(current.registration.at(-1), ['command']);
+    assert.equal(current.loginCompleted, true);
     const after = signalListeners();
     assert.equal(after.term.length, before.term.length + 1);
     assert.equal(after.int.length, before.int.length + 1);

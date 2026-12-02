@@ -5,9 +5,10 @@ import { mkdtemp, mkdir, copyFile, writeFile, rm, readFile, readdir } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Collection, Events } from 'discord.js';
+import { Collection, Events, REST, Routes } from 'discord.js';
 import { MusicPlayer } from '../dist/features/music/playback/player.js';
-import { loadCommands } from '../dist/app/commandLoader.js';
+import { loadCommands, registerGlobalCommands } from '../dist/app/commandLoader.js';
+import { registerReload } from '../dist/app/reload.js';
 import { JsonEssayRepository } from '../dist/features/copyessay/repository.js';
 import { browsers, BrowserRegistry } from '../dist/features/music/presentation/browserState.js';
 
@@ -19,13 +20,39 @@ test('initializing twice registers one listener; shutdown removes it and permits
     player.initialize(client); assert.equal(client.listenerCount(Events.VoiceStateUpdate), 1);
     player.shutdown();
 });
-test('command reload refreshes handler functions, clears personal menus and leaves helpers unregistered', async () => {
-    const client = { commands: new Collection() };
+test('startup and !reload upsert only Cirno commands and reload refreshes the local handlers', async t => {
+    const config = { token: 'fixture', clientId: '123456789', testerId: 'tester' };
+    const client = new EventEmitter();
+    client.commands = new Collection();
+    const foreignCommand = { name: 'status', description: 'LLM status' };
+    const remoteCommands = new Map([['status', foreignCommand]]);
+    const post = t.mock.method(REST.prototype, 'post', async (route, { body }) => {
+        assert.equal(route, Routes.applicationCommands(config.clientId));
+        assert.equal(typeof body.name, 'string');
+        remoteCommands.set(body.name, body);
+    });
+    for (const method of ['put', 'patch', 'delete']) {
+        t.mock.method(REST.prototype, method, async () => assert.fail(`Unexpected REST ${method}`));
+    }
     const definitions = await loadCommands(client);
-    assert.equal(definitions.length, 6);
+    assert.deepEqual(definitions.map(command => command.name).sort(),
+        ['copyessay', 'copymanager', 'music', 'ping', 'playlist', 'pong']);
+    await registerGlobalCommands(config.token, config.clientId, definitions);
+    assert.deepEqual(post.mock.calls.map(call => call.arguments[1].body), definitions);
+    assert.equal(remoteCommands.get('status'), foreignCommand);
+
     const execute = client.commands.get('music').execute;
     browsers.set('old', { expires: Date.now() + 10000 });
-    await loadCommands(client, true);
+    t.after(() => browsers.clear());
+    t.after(registerReload(client, config));
+    const [reload] = client.listeners(Events.MessageCreate);
+    const reply = t.mock.fn(async () => {});
+    await reload({ content: '!reload', author: { id: config.testerId, tag: 'tester' }, reply });
+
+    assert.deepEqual(reply.mock.calls.map(call => call.arguments[0]), ['6 Commands reloaded successfully.']);
+    assert.deepEqual(post.mock.calls.map(call => call.arguments[1].body), [...definitions, ...definitions]);
+    assert.equal(remoteCommands.size, definitions.length + 1);
+    assert.equal(remoteCommands.get('status'), foreignCommand);
     assert.notEqual(client.commands.get('music').execute, execute);
     assert.equal(browsers.get('old'), undefined);
     assert.equal(client.commands.get('copymanager').handleInteraction instanceof Function, true);
