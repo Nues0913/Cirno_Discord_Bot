@@ -7,6 +7,7 @@ import { AuthError, createAuthHttp, type AuthService } from './auth/index.js';
 import type { WebConfig } from './config/index.js';
 import { registerAudio } from './catalog/audio.js';
 import { registerCatalog } from './catalog/routes.js';
+import { registerCover } from './catalog/cover.js';
 import { registerPlaylists } from './playlists/routes.js';
 import { registerPlayback, type MusicControlPort, type PlaylistResolver } from './playback/routes.js';
 import { MusicClient } from './integrations/music.js';
@@ -76,6 +77,7 @@ export async function createWebApp(options: WebAppOptions): Promise<FastifyInsta
   try {
     await guard.registerRoutes(app);
     registerCatalog(app, music, guard);
+    dispose.push(registerCover(app, music, guard, config));
     registerPlaylists(app, music, guard);
     dispose.push(registerAudio(app, music, guard, auth, config));
     const resolvePlaylist: PlaylistResolver = options.resolvePlaylist ?? (async (entries, signal) => {

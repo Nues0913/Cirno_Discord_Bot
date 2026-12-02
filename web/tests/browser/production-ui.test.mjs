@@ -132,7 +132,8 @@ test('production Vue UI in real Chromium with real authentication, Server SQLite
       for (const sample of [fixture.samples[0], fixture.samples[1], fixture.samples[0]]) {
         await search(sample.song.title);
         const response = page.waitForResponse(response => response.url().endsWith(`/playlists/${playlistId}/entries`) && response.request().method() === 'POST');
-        await page.getByLabel(`${sample.song.title} 加入清單`, { exact: true }).selectOption(playlistId);
+        await page.getByRole('button', { name: `${sample.song.title} 加入清單`, exact: true }).click();
+        await page.getByRole('menu').getByRole('menuitem', { name: /^Browser 私人收藏/ }).click();
         assert.equal((await response).status(), 200);
         await nav.getByRole('button', { name: '我的清單', exact: true }).click();
         await page.locator('.playlist-detail').waitFor();

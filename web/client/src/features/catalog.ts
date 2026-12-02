@@ -40,6 +40,15 @@ export function useCatalog(client: ApiClient = api) {
     songs.value = []; cursor.value = null; busy.value = true;
     debounce = setTimeout(() => { void load(true); }, 250);
   }
+  /** Pages through the rest of the result (bounded) so a sort can cover every song. */
+  async function loadAll(maxPages = 40) {
+    for (let page = 0; page < maxPages && cursor.value; page++) {
+      const expected = epoch + 1;
+      await load();
+      // A new search or disposal bumps the epoch past ours: stop paging.
+      if (epoch !== expected || error.value) return;
+    }
+  }
   function dispose() { clearTimeout(debounce); controller?.abort(); ++epoch; busy.value = false; }
-  return { songs, query, cursor, busy, error, load, search, dispose };
+  return { songs, query, cursor, busy, error, load, loadAll, search, dispose };
 }

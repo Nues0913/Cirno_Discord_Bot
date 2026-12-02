@@ -56,7 +56,7 @@ npm --prefix web run auth -- enable 123456789012345678
 | `WEB_PUBLIC_URL` | 瀏覽器實際使用的網址，決定同源驗證及 HTTPS cookie；正式環境例如 `https://music.example.com` |
 | `WEB_AUTH_DB_PATH` | 網站認證 DB；相對路徑以 `web/` 為基準，不隨 shell cwd 改變 |
 | `WEB_MUSIC_API_URL`／`WEB_MUSIC_API_TOKEN` | 留空繼承 Bot 的 `REMOTE_MUSIC_API_URL`／`REMOTE_MUSIC_API_TOKEN`；網址覆寫必須仍是同一曲庫身份 |
-| `WEB_UPLOAD_URL` | 可選的既有後端上傳頁公開網址；留空使用曲庫 `/admin` |
+| `WEB_UPLOAD_URL` | 後端上傳／管理頁的公開網址（music_server 的 `UPLOAD_PORT` 入口，例如經 Cloudflare Tunnel 的 `https://…/admin`）。留空時使用曲庫 API 的 `/admin`，該網址通常只在 Tailscale 內網可用 |
 | `WEB_API_TIMEOUT_MS` | 歌曲／清單上游請求期限，預設 8000 ms |
 | `WEB_MEDIA_IDLE_TIMEOUT_MS` | 音訊代理閒置期限，預設 30000 ms |
 | `WEB_MEDIA_MAX_CONNECTIONS`／`WEB_MEDIA_MAX_PER_USER` | 音訊代理總量／每帳號上限，預設 16／3 |

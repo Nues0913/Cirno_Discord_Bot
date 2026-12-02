@@ -1,9 +1,10 @@
 import { computed, ref } from 'vue';
 import { errorMessage } from '../api/client';
 import type { Song } from './catalog';
+import { coverUrl } from './format';
 import type { PlaylistEntry } from './playlists';
 
-export type BrowserTrack = { id: string; title: string; artist?: string | null; durationSeconds?: number | null; key: string };
+export type BrowserTrack = { id: string; title: string; artist?: string | null; durationSeconds?: number | null; key: string; cover?: string };
 export type RepeatMode = 'off' | 'one' | 'all';
 type AudioPort = Pick<HTMLAudioElement, 'src' | 'volume' | 'currentTime' | 'duration' | 'paused' | 'play' | 'pause' | 'load' | 'addEventListener' | 'removeEventListener' | 'removeAttribute'>;
 
@@ -57,7 +58,9 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
     if (!current.value) { clearMedia(); return; }
     try {
       session.playbackState = current.value ? (paused.value ? 'paused' : 'playing') : 'none';
-      if (current.value && typeof MediaMetadata !== 'undefined') session.metadata = new MediaMetadata({ title: current.value.title, artist: current.value.artist ?? '' });
+      if (current.value && typeof MediaMetadata !== 'undefined') session.metadata = new MediaMetadata({ title: current.value.title, artist: current.value.artist ?? '',
+        // Lock screen / media keys artwork; browsers ignore it when the cover is a 404.
+        artwork: [{ src: new URL(coverUrl(current.value.id), location.href).href }] });
       for (const [name, callback] of [
         ['play', () => { void play(); }], ['pause', pause], ['previoustrack', previous], ['nexttrack', next],
         ['seekto', (details: MediaSessionActionDetails) => { if (details.seekTime != null) seek(details.seekTime); }],
@@ -103,22 +106,37 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
     // This call remains in the user's click stack when selecting a song.
     void play(); syncMedia();
   }
-  const makeTrack = (value: Pick<Song, 'id' | 'title' | 'artist'> & { durationSeconds?: number | null }): BrowserTrack => ({ ...value, key: globalThis.crypto.randomUUID() });
+  const makeTrack = (value: Pick<Song, 'id' | 'title' | 'artist'> & { durationSeconds?: number | null }): BrowserTrack => ({ ...value, cover: value.id, key: globalThis.crypto.randomUUID() });
   function playSong(song: Song) { pending.value = []; history.value = []; start(makeTrack(song), false); }
-  function enqueueSong(song: Song, where: 'last' | 'next' = 'last') {
-    if (pending.value.length >= 100) { error.value = '瀏覽器待播佇列最多 100 首，請先移除部分歌曲。'; return false; }
-    const track = makeTrack(song);
-    if (!current.value) start(track, false);
-    else if (where === 'next') pending.value.unshift(track);
-    else pending.value.push(track);
-    return true;
+  function enqueueSong(song: Song, where: 'last' | 'next' = 'last') { return enqueueSongs([song], where) > 0; }
+  /** Adds songs in their given order; returns how many fit under the 100-track limit. */
+  function enqueueSongs(songs: Array<Pick<Song, 'id' | 'title' | 'artist'> & { durationSeconds?: number | null }>, where: 'last' | 'next' = 'last') {
+    const room = 100 - pending.value.length + (current.value ? 0 : 1);
+    if (room <= 0) { error.value = '瀏覽器待播佇列最多 100 首，請先移除部分歌曲。'; return 0; }
+    const tracks = songs.slice(0, room).map(makeTrack);
+    if (!current.value) start(tracks.shift()!, false);
+    if (where === 'next') pending.value.unshift(...tracks);
+    else pending.value.push(...tracks);
+    if (songs.length > room) error.value = `瀏覽器待播佇列最多 100 首，已略過 ${songs.length - room} 首。`;
+    return Math.min(songs.length, room);
   }
-  function playPlaylist(entries: PlaylistEntry[]) {
+  /**
+   * Replaces the queue with a playlist. `start` begins at that entry (earlier entries are
+   * kept in history so「上一首」still works); `shuffle` randomises the remaining order.
+   */
+  function playPlaylist(entries: PlaylistEntry[], options: { start?: number; shuffle?: boolean } = {}) {
+    const startEntry = options.start != null ? entries[options.start] : undefined;
     const playable = entries.filter(entry => entry.browserPlayable);
-    if (!playable.length) { error.value = '此清單沒有可由目前曲庫在瀏覽器播放的歌曲。'; return 0; }
+    if (!playable.length || (startEntry && !startEntry.browserPlayable)) { error.value = '此清單沒有可由目前曲庫在瀏覽器播放的歌曲。'; return 0; }
     const tracks = playable.map(entry => makeTrack(entry));
-    const first = tracks.shift()!;
-    pending.value = tracks; history.value = [];
+    let first: BrowserTrack; let before: BrowserTrack[] = [];
+    if (startEntry) {
+      const at = playable.indexOf(startEntry);
+      before = tracks.slice(0, at); first = tracks[at]!; tracks.splice(0, at + 1);
+    } else first = tracks.shift()!;
+    pending.value = tracks; history.value = before;
+    shuffled.value = !!options.shuffle;
+    if (options.shuffle) shuffleQueue();
     start(first, false);
     return entries.length - playable.length;
   }
@@ -165,7 +183,7 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
     handlers.length = 0; audio = undefined;
   }
   return { current, pending, history, paused, loading, position, duration, volume, repeat, shuffled, error, canSeek,
-    play, pause, next, previous, seek, setVolume, playSong, enqueueSong, playPlaylist, move, toggleShuffle,
+    play, pause, next, previous, seek, setVolume, playSong, enqueueSong, enqueueSongs, playPlaylist, move, toggleShuffle,
     remove: (index: number) => { pending.value.splice(index, 1); }, clear: () => { pending.value = []; },
     restart: () => { seek(0); void play(); }, stop, dispose, releaseMedia: () => { mediaEnabled = false; clearMedia(); } };
 }
