@@ -23,6 +23,12 @@ const paths: Record<string, string> = {
   snow: 'M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3M3 10l4-1-1-4M21 14l-4 1 1 4M3 14l4 1-1 4M21 10l-4-1 1-4',
   refresh: 'M20 7V2l-4 4M20 7a8 8 0 1 0 0 10',
   lock: 'M5 10h14v11H5ZM8 10V6a4 4 0 0 1 8 0v4M12 14v3',
+  sort: 'M3 6h12M3 12h8M3 18h4M18 5v15M15 17l3 3 3-3',
+  clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  undo: 'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+  save: 'M5 3h11l3 3v15H5ZM8 3v5h7V3M8 21v-7h8v7',
+  filter: 'M3 5h18l-7 8v6l-4 2v-8Z',
   stop: 'M5 5h14v14H5Z', restart: 'M4 9V3M4 9h6M4 9a8 8 0 1 1 0 6',
 };
 </script>

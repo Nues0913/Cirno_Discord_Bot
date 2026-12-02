@@ -15,6 +15,7 @@ export interface Song {
   mimeType: string;
   byteSize: number;
   sha256: string;
+  updatedAt?: string;
 }
 export interface SongPage { items: Song[]; nextCursor?: string | null; }
 export interface PlaylistEntry {

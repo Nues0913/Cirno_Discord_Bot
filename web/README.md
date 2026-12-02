@@ -72,7 +72,7 @@ npm --prefix web start
 | `WEB_PUBLIC_URL` | 瀏覽器使用的網站網址 |
 | `WEB_AUTH_DB_PATH` | 認證資料庫，預設 `./data/auth.sqlite`，相對於 `web/` |
 | `WEB_MUSIC_API_URL`／`WEB_MUSIC_API_TOKEN` | 留空沿用 Bot 的遠端曲庫設定 |
-| `WEB_UPLOAD_URL` | 留空導向曲庫的 `/admin`；可指定既有上傳頁網址 |
+| `WEB_UPLOAD_URL` | 右上角「上傳歌曲」的目的地。請設為 music_server 對外上傳入口（Cloudflare Tunnel 的 `UPLOAD_PORT`）的 `/admin`；留空會導向 Bot 使用的內部曲庫網址，外部連線無法開啟 |
 
 完整設定見 [`.env.example`](.env.example)。更新時保留根目錄 `.env`、`web/.env` 與認證資料庫。
 
