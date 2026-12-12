@@ -1,6 +1,6 @@
-import { Readable, Transform } from 'node:stream';
+import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import type { ReadableStream } from 'node:stream/web';
+import { mediaBody } from './mediaBody.js';
 import type { MusicClient } from '../integrations/music.js';
 import type { AuthGuard, SessionInspector } from '../http/guards.js';
 import { object, upstreamError, uuid, WebError } from '../http/errors.js';
@@ -43,11 +43,12 @@ export function registerAudio(app: FastifyInstance, music: MusicClient, guard: A
           headers[header] = value;
         }
       }
+      // Allow an idle read plus its bounded Range reconnect before the socket is closed.
+      reply.raw.socket?.setTimeout?.(options.mediaIdleTimeoutMs + options.apiTimeoutMs + 1000);
       const controller = new AbortController();
       active.add(controller);
       perUser.set(session.discordId, (perUser.get(session.discordId) ?? 0) + 1);
       let stream: Readable | undefined;
-      let idle: ReturnType<typeof setTimeout> | undefined;
       let handshake: ReturnType<typeof setTimeout> | undefined;
       let recheck: ReturnType<typeof setInterval> | undefined;
       let disposed = false;
@@ -56,7 +57,6 @@ export function registerAudio(app: FastifyInstance, music: MusicClient, guard: A
       const dispose = () => {
         if (disposed) return;
         disposed = true;
-        if (idle) clearTimeout(idle);
         if (handshake) clearTimeout(handshake);
         if (recheck) clearInterval(recheck);
         request.raw.off('aborted', abort);
@@ -65,11 +65,6 @@ export function registerAudio(app: FastifyInstance, music: MusicClient, guard: A
         active.delete(controller);
         const count = (perUser.get(session.discordId) ?? 1) - 1;
         if (count > 0) perUser.set(session.discordId, count); else perUser.delete(session.discordId);
-      };
-      const refreshIdle = () => {
-        if (idle) clearTimeout(idle);
-        idle = setTimeout(abort, options.mediaIdleTimeoutMs);
-        idle.unref();
       };
       request.raw.once('aborted', abort);
       reply.raw.once('close', abort);
@@ -112,12 +107,23 @@ export function registerAudio(app: FastifyInstance, music: MusicClient, guard: A
           return reply.send();
         }
         if (!response.body) throw new WebError(502, 'INVALID_AUDIO_ORIGIN', '曲庫未提供音訊內容。');
-        refreshIdle();
-        const source = Readable.fromWeb(response.body as ReadableStream<Uint8Array>);
-        const activity = new Transform({ transform(chunk, _encoding, done) { refreshIdle(); done(null, chunk); } });
-        source.on('error', error => activity.destroy(error));
-        activity.on('close', () => { source.destroy(); controller.abort(); dispose(); });
-        stream = source.pipe(activity);
+        controller.signal.throwIfAborted();
+        const resume = async (range: string, etag: string) => {
+          const current = await auth.authenticate(token, { touch: false });
+          if (!current || current.scope !== 'full' || current.discordId !== session.discordId) {
+            throw new WebError(401, 'UNAUTHORIZED', '登入已失效，請重新登入。');
+          }
+          handshake = setTimeout(abort, options.apiTimeoutMs);
+          try {
+            return await music.fetch(music.url(`v1/songs/${request.params.id}/audio`), {
+              headers: { ...music.headers(), 'accept-encoding': 'identity', range, 'if-range': etag },
+              signal: controller.signal, redirect: 'error',
+            });
+          } finally { clearTimeout(handshake); }
+        };
+        const body = mediaBody(response, resume, controller.signal, options.mediaIdleTimeoutMs);
+        stream = Readable.from(body, { objectMode: false });
+        stream.once('close', abort);
         recheck = setInterval(() => {
           if (checking || disposed) return;
           checking = true;

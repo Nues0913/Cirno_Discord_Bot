@@ -9,7 +9,8 @@ import { registerAudio } from './catalog/audio.js';
 import { registerCatalog } from './catalog/routes.js';
 import { registerCover } from './catalog/cover.js';
 import { registerPlaylists } from './playlists/routes.js';
-import { registerPlayback, type MusicControlPort, type PlaylistResolver } from './playback/routes.js';
+import { registerPlayback } from './playback/routes.js';
+import type { MusicControlPort, PlaylistResolver } from './playback/ports.js';
 import { MusicClient } from './integrations/music.js';
 import { WebError } from './http/errors.js';
 
@@ -95,7 +96,11 @@ export async function createWebApp(options: WebAppOptions): Promise<FastifyInsta
     app.get('/web', async (_request, reply) => reply.redirect('/web/'));
     if (existsSync(config.clientDist)) {
       await app.register(fastifyStatic, { root: config.clientDist, prefix: '/web/', index: ['index.html'],
-        dotfiles: 'deny', cacheControl: true, maxAge: '1h' });
+        dotfiles: 'deny', cacheControl: false,
+        setHeaders(response, path) {
+          // The entry point refers to content-hashed chunks that change at each build.
+          response.setHeader('cache-control', path.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');
+        } });
     }
     app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: '找不到此網頁或 API。', code: 'NOT_FOUND' }));
     await app.ready();

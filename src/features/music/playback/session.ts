@@ -4,7 +4,7 @@ import type { VoiceChannel } from 'discord.js';
 import { MusicQueue } from '../model/queue.js';
 import type { SessionPanel, MusicPanelState } from '../model/panel.js';
 import type { VoiceLease } from '../../voice/sessionManager.js';
-import type { createLocalAudio } from '../audio/localAudio.js';
+import type { PlaybackAudio } from '../audio/decoder.js';
 
 export class MusicSession {
     readonly id = randomUUID().slice(0, 12);
@@ -18,7 +18,7 @@ export class MusicSession {
     notice?: string;
     connection?: VoiceConnection;
     player?: AudioPlayer;
-    audio?: ReturnType<typeof createLocalAudio>;
+    audio?: PlaybackAudio;
     progressTimer?: NodeJS.Timeout;
     emptyTimer?: NodeJS.Timeout;
     pauseTimer?: NodeJS.Timeout;

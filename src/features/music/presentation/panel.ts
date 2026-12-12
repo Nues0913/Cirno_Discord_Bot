@@ -56,7 +56,7 @@ export function renderMusicPanel(state: MusicPanelState) {
             new ActionRowBuilder<ButtonBuilder>().addComponents(
                 button('library', '🎵 選歌'), button('queue', '📜 佇列'),
                 button('down', '🔉 降音量', ButtonStyle.Secondary, state.volume === 0),
-                button('up', '🔊 升音量', ButtonStyle.Secondary, state.volume === 100),
+                button('up', '🔊 升音量', ButtonStyle.Secondary, state.volume >= 100),
                 button('stop', '⏹ 結束播放', ButtonStyle.Danger)
             )
         ],

@@ -1,11 +1,22 @@
-node_modules
-# Keep environment variables out of version control
-.env
-
-/src/generated/prisma
-logs
+node_modules/
+dist/
+logs/
+*.log
 /data/
-/dist/
+/src/generated/prisma/
+
+# Private configuration and local runtime data
+.env
+.env.*
+!.env.example
+/.aws/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+/backups/
+
+# Keep local music out of the repository
 /assets/*
 !/assets/songs/
 /assets/songs/*

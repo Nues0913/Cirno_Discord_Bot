@@ -1,4 +1,5 @@
-import { ref } from 'vue';
+import { ref, shallowRef } from 'vue';
+import { playlistMoves } from './sorting';
 import { api, ApiError, errorMessage, type ApiClient } from '../api/client';
 import type { Playlist, PlaylistEntry } from '../../../contracts/index';
 export type { Playlist, PlaylistEntry } from '../../../contracts/index';
@@ -10,35 +11,51 @@ const isPlaylist = (value: unknown): value is Playlist => !!value && typeof valu
 const path = (id: string, rest = '') => `/playlists/${encodeURIComponent(id)}${rest}`;
 
 export function usePlaylists(client: ApiClient = api) {
-  const lists = ref<PlaylistSummary[]>([]);
-  const selected = ref<Playlist | null>(null);
+  const lists = shallowRef<PlaylistSummary[]>([]);
+  const selected = shallowRef<Playlist | null>(null);
   const busy = ref(false);
   const error = ref('');
   const conflict = ref(false);
   /** Progress of a multi-step reorder, e.g. { done: 3, total: 12 }. */
   const progress = ref<{ done: number; total: number } | null>(null);
   let epoch = 0;
+  let version = 0;
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
   async function refresh() {
+    if (signal.aborted) return;
+    const own = ++version;
     try {
-      const response = await client.request<{ items: PlaylistSummary[] }>('/playlists');
+      const response = await client.request<{ items: PlaylistSummary[] }>('/playlists', { signal });
+      if (own !== version || signal.aborted) return;
       lists.value = response.items;
       // Keep the open detail in step with any revision the summary already reflects.
       const fresh = selected.value && response.items.find(list => list.id === selected.value!.id);
       if (fresh && fresh.revision > selected.value!.revision) selected.value = fresh;
-    } catch (failure) { error.value = errorMessage(failure); }
+    } catch (failure) { if (own === version && !signal.aborted) error.value = errorMessage(failure); }
+  }
+  function replaceList(value: Playlist) {
+    if (!lists.value.some(list => list.id === value.id)) return false;
+    ++version;
+    lists.value = lists.value.map(list => list.id === value.id && list.revision <= value.revision ? value : list);
+    return true;
   }
   async function open(id: string) {
+    if (signal.aborted) return;
     const own = ++epoch;
     busy.value = true; error.value = ''; conflict.value = false;
     try {
-      const value = await client.request<Playlist>(path(id));
-      if (own === epoch) selected.value = value;
+      const value = await client.request<Playlist>(path(id), { signal });
+      if (own === epoch) {
+        selected.value = value;
+        replaceList(value);
+      }
     } catch (failure) { if (own === epoch) { selected.value = null; error.value = errorMessage(failure); } }
     finally { if (own === epoch) busy.value = false; }
   }
   async function reloadDetail(id: string, own: number) {
     try {
-      const detail = await client.request<Playlist>(path(id));
+      const detail = await client.request<Playlist>(path(id), { signal });
       if (own === epoch && selected.value?.id === id) selected.value = detail;
     } catch { if (own === epoch && selected.value?.id === id) selected.value = null; }
   }
@@ -52,25 +69,26 @@ export function usePlaylists(client: ApiClient = api) {
     return false;
   }
   async function write<T>(target: string, method: string, body: unknown, updating?: string, skipDetail = false) {
-    if (busy.value) return undefined;
+    if (busy.value || signal.aborted) return undefined;
     busy.value = true; error.value = ''; conflict.value = false;
     const own = epoch;
     try {
-      const result = await client.request<T>(target, { method, body });
+      const result = await client.request<T>(target, { method, body, signal });
+      if (signal.aborted) return undefined;
       if (updating && !skipDetail && selected.value?.id === updating) {
         // Mutations answer with the updated playlist; only fall back to a GET when they do not.
         if (isPlaylist(result) && result.id === updating) { if (own === epoch) selected.value = result; }
         else await reloadDetail(updating, own);
       }
-      await refresh();
-      return result;
+      if (!isPlaylist(result) || !replaceList(result)) await refresh();
+      return signal.aborted ? undefined : result;
     } catch (failure) {
-      if (handleFailure(failure)) {
+      if (!signal.aborted && handleFailure(failure)) {
         if (updating) await reloadDetail(updating, own);
         await refresh();
       }
       return undefined;
-    } finally { busy.value = false; }
+    } finally { if (own === epoch) busy.value = false; }
   }
   async function create(name: string, songIds: string[] = []) {
     const created = await write<Playlist>('/playlists', 'POST', { name, ...(songIds.length ? { songIds: songIds.slice(0, MAX_ENTRIES) } : {}) });
@@ -79,9 +97,10 @@ export function usePlaylists(client: ApiClient = api) {
   }
   const rename = (list: Playlist, name: string) => write(path(list.id), 'PATCH', { revision: list.revision, name }, list.id);
   async function remove(list: Playlist) {
+    if (busy.value || signal.aborted) return false;
     await write(path(list.id), 'DELETE', { revision: list.revision }, list.id, true);
     // DELETE may return no body: use the error state to determine success.
-    if (!error.value) { if (selected.value?.id === list.id) selected.value = null; return true; }
+    if (!signal.aborted && !error.value) { if (selected.value?.id === list.id) selected.value = null; return true; }
     return false;
   }
   /** Adds one or many songs in a single revision. Returns the updated playlist on success. */
@@ -109,31 +128,37 @@ export function usePlaylists(client: ApiClient = api) {
    * revision returned by the previous one, so a concurrent edit stops the sequence.
    */
   async function reorder(list: Playlist, orderedEntryIds: string[]) {
-    if (busy.value) return false;
+    if (busy.value || signal.aborted) return false;
     busy.value = true; error.value = ''; conflict.value = false;
     const own = epoch;
     let current = list;
     try {
-      const steps = orderedEntryIds.filter((id, index) => current.entries[index]?.entryId !== id).length;
-      progress.value = { done: 0, total: steps };
-      for (let index = 0; index < orderedEntryIds.length; index++) {
-        if (current.entries[index]?.entryId === orderedEntryIds[index]) continue;
-        const result = await client.request<Playlist>(path(list.id, `/entries/${encodeURIComponent(orderedEntryIds[index]!)}`),
-          { method: 'PATCH', body: { revision: current.revision, position: index + 1 } });
-        if (!isPlaylist(result)) throw new Error('曲庫未回傳更新後的清單。');
+      const moves = playlistMoves(list.entries.map(entry => entry.entryId), orderedEntryIds);
+      for (const [index, move] of moves.entries()) {
+        progress.value = { done: index, total: moves.length };
+        const result = await client.request<Playlist>(path(list.id, `/entries/${encodeURIComponent(move.entryId)}`),
+          { method: 'PATCH', body: { revision: current.revision, position: move.position }, signal });
+        if (signal.aborted) return false;
+        if (!isPlaylist(result) || result.id !== list.id) throw new Error('曲庫未回傳更新後的清單。');
         current = result;
         if (own === epoch && selected.value?.id === list.id) selected.value = current;
-        progress.value = { done: progress.value.done + 1, total: Math.max(steps, progress.value.done + 1) };
       }
+      if (!replaceList(current)) await refresh();
       return true;
     } catch (failure) {
-      if (handleFailure(failure)) await reloadDetail(list.id, own);
+      if (!signal.aborted) {
+        if (handleFailure(failure)) await reloadDetail(list.id, own);
+        await refresh();
+      }
       return false;
     } finally {
-      progress.value = null; busy.value = false;
-      await refresh();
+      progress.value = null;
+      if (own === epoch) busy.value = false;
     }
   }
-  function dispose() { ++epoch; selected.value = null; lists.value = []; }
+  function dispose() {
+    lifetime.abort(); ++epoch; ++version;
+    selected.value = null; lists.value = []; busy.value = false; progress.value = null;
+  }
   return { lists, selected, busy, error, conflict, progress, refresh, open, create, rename, remove, add, removeEntry, move, restore, reorder, dispose };
 }

@@ -261,3 +261,41 @@ test('a client disconnected during authentication cannot later start Bot work', 
     assert.equal(fixture.calls.length, 0);
   } finally { release(); abort.abort(); fixture.auth.authenticate = original; await fixture.close(); }
 });
+
+test('enqueue resolves a repeated track only once per batch without losing queue duplicates', async () => {
+  const ids: string[] = [];
+  const fixture = await apiFixture({ bot: { execute: async (_user, _guild, command) => {
+    if (command.action === 'enqueue') ids.push(...command.tracks.map(track => track.id));
+    return snapshot();
+  } } });
+  try {
+    const response = await fixture.app.inject({ method: 'POST', url: `/web/api/player/${GUILD}/commands`, headers: fixture.headers,
+      payload: { requestId: 'same-song', sessionId: 'session-one', action: 'enqueue', songIds: [SONG, SONG, SONG] } });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(ids, [SONG, SONG, SONG]);
+    assert.equal(fixture.calls.length, 1);
+  } finally { await fixture.close(); }
+});
+
+test('recent catalog results skip redundant playback requests, expire quickly and never supply a playlist write', async t => {
+  let songReads = 0;
+  const music = new MusicClient({ baseUrl: 'http://music.test/', token: 'test', fetch: async url => {
+    if (new URL(String(url)).pathname === '/v1/songs') return Response.json({ items: [song], nextCursor: null });
+    songReads++;
+    return Response.json({ ...song, title: 'Fresh' });
+  } });
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  try {
+    await music.songs();
+    assert.deepEqual((await music.resolveSongs([SONG, SONG])).map(item => item.title), [song.title, song.title]);
+    assert.equal(songReads, 0);
+    await assert.rejects(music.resolveSongs([SONG], AbortSignal.abort()), /取消/);
+    t.mock.timers.tick(15_001);
+    assert.equal((await music.resolveSongs([SONG]))[0]!.title, 'Fresh');
+    assert.equal(songReads, 1);
+    await music.songs();
+    t.mock.timers.tick(200);
+    assert.equal((await music.storedTracks([SONG]))[0]!.title, 'Fresh');
+    assert.equal(songReads, 2);
+  } finally { music.dispose(); }
+});

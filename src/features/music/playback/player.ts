@@ -163,8 +163,13 @@ export class MusicPlayer {
         connection.on(VoiceConnectionStatus.Destroyed, () => {
             if (session.active) this.end(session, '語音連線已關閉。');
         });
+        const readyTimeout = AbortSignal.timeout(20_000);
         try {
-            await entersState(connection, VoiceConnectionStatus.Ready, AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]));
+            await entersState(connection, VoiceConnectionStatus.Ready, AbortSignal.any([controller.signal, readyTimeout]));
+        } catch (error) {
+            if (readyTimeout.aborted && !controller.signal.aborted) throw new Error(
+                `Discord 語音連線在 20 秒內未就緒（狀態 ${connection.state.status}）。`, { cause: error });
+            throw error;
         } finally { if (session.connectionController === controller) session.connectionController = undefined; }
         if (!session.active) throw new UserActionError('播放已結束，請重新點歌。');
         if (connection.joinConfig.channelId !== session.channel.id) throw new UserActionError('Bot 已被移動至其他語音頻道。');
@@ -180,7 +185,12 @@ export class MusicPlayer {
         if (!session.active || session.recovering || !session.connection) return;
         session.recovering = true;
         try { await entersState(session.connection, VoiceConnectionStatus.Ready, 20_000); }
-        catch { if (session.active) this.end(session, '語音連線逾時，播放結束。'); }
+        catch (error) {
+            if (session.active) {
+                logger.error(new Error(`Discord 語音重新連線逾時（狀態 ${session.connection.state.status}）。`, { cause: error }));
+                this.end(session, '語音連線逾時，播放結束。');
+            }
+        }
         finally { session.recovering = false; }
     }
     private scheduleAdvance(session: MusicSession, token: number, reason: 'finished' | 'error', error?: Error): void {

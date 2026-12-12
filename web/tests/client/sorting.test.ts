@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchesFilter, sortEntries, sortSongs } from '../../client/src/features/sorting';
+import { playlistMoves, matchesFilter, sortEntries, sortSongs } from '../../client/src/features/sorting';
 import { createApiClient } from '../../client/src/api/client';
 import { usePlaylists } from '../../client/src/features/playlists';
 import type { Playlist, PlaylistEntry, Song } from '../../contracts/index';
@@ -62,4 +62,29 @@ test('reorder stores a target order with chained revisions and the fewest moves'
   assert.equal(await state.reorder(stored, ['c', 'b', 'a', 'd']), true);
   assert.deepEqual(stored.entries.map(entry => entry.entryId), ['c', 'b', 'a', 'd']);
   assert.equal(state.progress.value, null); assert.equal(state.busy.value, false);
+});
+
+test('a rotation takes one PATCH, and every order of five entries uses the minimum number of moves', () => {
+  const initial = ['a', 'b', 'c', 'd', 'e'];
+  assert.deepEqual(playlistMoves(initial, ['b', 'c', 'd', 'e', 'a']), [{ entryId: 'a', position: 5 }]);
+  assert.throws(() => playlistMoves(initial, ['a', 'a', 'c', 'd', 'e']), /已變更/);
+  // Breadth-first traversal gives independent shortest paths for all 120 permutations.
+  const distances = new Map([[initial.join(''), 0]]);
+  for (const [order, count] of distances) {
+    const actual = initial.slice();
+    const moves = playlistMoves(actual, [...order]);
+    assert.equal(moves.length, count);
+    for (const { entryId, position } of moves) {
+      actual.splice(actual.indexOf(entryId), 1);
+      actual.splice(position - 1, 0, entryId);
+    }
+    assert.equal(actual.join(''), order);
+    for (const id of initial) for (let position = 0; position < initial.length; position++) {
+      const next = actual.filter(value => value !== id);
+      next.splice(position, 0, id);
+      const key = next.join('');
+      if (!distances.has(key)) distances.set(key, count + 1);
+    }
+  }
+  assert.equal(distances.size, 120);
 });

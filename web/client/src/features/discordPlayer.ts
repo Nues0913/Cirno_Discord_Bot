@@ -1,6 +1,6 @@
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { api, ApiError, errorMessage, type ApiClient } from '../api/client';
-import type { VoiceContext, PlayerSnapshot, CommandResult } from '../../../contracts/index';
+import { MAX_VOLUME_PERCENT, type VoiceContext, type PlayerSnapshot, type CommandResult } from '../../../contracts/index';
 export type { VoiceContext, PlayerSnapshot } from '../../../contracts/index';
 type EventPort = Pick<EventSource, 'addEventListener' | 'close' | 'onerror' | 'onopen'>;
 
@@ -8,7 +8,9 @@ type EventPort = Pick<EventSource, 'addEventListener' | 'close' | 'onerror' | 'o
 export function useDiscordPlayer(client: ApiClient = api, makeEvents: (url: string) => EventPort = url => new EventSource(url)) {
   const contexts = ref<VoiceContext[]>([]);
   const guildId = ref('');
-  const snapshot = ref<PlayerSnapshot | null>(null);
+  const snapshot = shallowRef<PlayerSnapshot | null>(null);
+  const receivedAt = ref(0);
+  const pendingVolume = ref<number>();
   const busy = ref(false);
   const urgentBusy = ref(false);
   const contextBusy = ref(false);
@@ -35,6 +37,10 @@ export function useDiscordPlayer(client: ApiClient = api, makeEvents: (url: stri
       // An older HTTP request cannot resurrect a stopped session when timestamps tie.
       if (source === 'http' && beforeVersion !== snapshotVersion && incomingTime <= previousTime) return;
     }
+    if (previous && previous.sessionId === value.sessionId && previous.queueRevision === value.queueRevision) {
+      value.pending = previous.pending;
+    }
+    receivedAt.value = performance.now();
     snapshot.value = value;
     ++snapshotVersion;
   }
@@ -52,6 +58,9 @@ export function useDiscordPlayer(client: ApiClient = api, makeEvents: (url: stri
   }
   async function selectGuild(value: string) {
     const own = ++epoch;
+    for (const write of writes) write.abort();
+    busy.value = urgentBusy.value = false;
+    pendingVolume.value = undefined;
     guildId.value = value; snapshot.value = null; connected.value = false;
     request?.abort(); events?.close(); events = undefined;
     if (!value || closed) return;
@@ -78,7 +87,11 @@ export function useDiscordPlayer(client: ApiClient = api, makeEvents: (url: stri
     request?.abort(); request = new AbortController();
     const signal = request.signal;
     try { accept(await client.request<PlayerSnapshot>(`/player/${encodeURIComponent(guildId.value)}`, { signal }), own, 'http', version); }
-    catch (failure) { if (own === epoch && !signal.aborted) { snapshot.value = null; error.value = errorMessage(failure); } }
+    catch (failure) {
+      if (own === epoch && !signal.aborted && version === snapshotVersion) {
+        snapshot.value = null; error.value = errorMessage(failure);
+      }
+    }
   }
   async function command(action: string, fields: Record<string, unknown> = {}) {
     const urgent = action === 'stop' || action === 'skip';
@@ -96,8 +109,9 @@ export function useDiscordPlayer(client: ApiClient = api, makeEvents: (url: stri
       const version = snapshotVersion;
       const context = { requestId: globalThis.crypto.randomUUID(), sessionId: before.sessionId, generation: before.generation, queueRevision: before.queueRevision };
       const result = await client.request<CommandResult>(`/player/${encodeURIComponent(guildId.value)}/commands`, { method: 'POST', signal: controller.signal, body: { ...fields, ...context, action } });
+      if (own !== epoch || closed) return false;
       accept(result.snapshot, own, 'http', version);
-      if (own === epoch && result.skipped) {
+      if (result.skipped) {
         const count = result.skipped;
         if (count) notice.value = `已略過 ${count} 首此 Bot 無法播放的收藏。`;
       }
@@ -110,9 +124,22 @@ export function useDiscordPlayer(client: ApiClient = api, makeEvents: (url: stri
         await refresh();
       }
       return false;
-    } finally { writes.delete(controller); if (urgent) urgentBusy.value = false; else busy.value = false; }
+    } finally {
+      writes.delete(controller);
+      if (own === epoch) {
+        if (urgent) urgentBusy.value = false;
+        else busy.value = false;
+      }
+    }
+  }
+  async function setVolume(percent: number) {
+    if (busy.value || !canControl.value || !Number.isInteger(percent) || percent < 0 || percent > MAX_VOLUME_PERCENT) return;
+    const own = epoch;
+    pendingVolume.value = percent;
+    try { await command('volume', { percent }); }
+    finally { if (own === epoch) pendingVolume.value = undefined; }
   }
   function dispose() { closed = true; ++epoch; request?.abort(); for (const write of writes) write.abort(); events?.close(); events = undefined; snapshot.value = null; }
   return { contexts, guildId, snapshot, busy, urgentBusy, contextBusy, connected, error, notice, canControl, canPlay,
-    refreshContexts, selectGuild, refresh, command, dispose };
+    receivedAt, pendingVolume, setVolume, refreshContexts, selectGuild, refresh, command, dispose };
 }

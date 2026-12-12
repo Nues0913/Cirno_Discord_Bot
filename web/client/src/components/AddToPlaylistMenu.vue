@@ -26,17 +26,35 @@ function onKey(event: KeyboardEvent) {
   const at = items.indexOf(document.activeElement as HTMLButtonElement);
   items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
 }
+function positionMenu() {
+  const anchor = root.value?.getBoundingClientRect();
+  const panel = menu.value;
+  if (!anchor || !panel) return;
+  const top = document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0;
+  const bottom = document.querySelector('.player-bar')?.getBoundingClientRect().top ?? window.innerHeight;
+  const before = anchor.top - top - 14;
+  const after = bottom - anchor.bottom - 14;
+  above.value = after < panel.scrollHeight && before > after;
+  panel.style.maxHeight = Math.max(0, above.value ? before : after) + 'px';
+  // The bulk-add button can sit on the left of a very narrow toolbar.
+  panel.style.right = Math.min(0, anchor.right - panel.offsetWidth - 12) + 'px';
+}
 async function toggle() {
   if (open.value) { close(); return; }
-  const rect = root.value?.getBoundingClientRect();
-  // Flip upward when the row sits close to the player bar.
-  above.value = !!rect && window.innerHeight - rect.bottom < 320;
   open.value = true;
   document.addEventListener('pointerdown', outside, true);
+  window.addEventListener('resize', positionMenu);
+  await nextTick();
+  positionMenu();
   await nextTick();
   menu.value?.querySelector<HTMLButtonElement>('[role=menuitem]:not(:disabled)')?.focus();
 }
-function close() { open.value = false; document.removeEventListener('pointerdown', outside, true); }
+function close() {
+  if (!open.value) return;
+  open.value = false;
+  document.removeEventListener('pointerdown', outside, true);
+  window.removeEventListener('resize', positionMenu);
+}
 function pick(list: PlaylistSummary) { emit('add', list.id); close(); }
 function create() { emit('create'); close(); }
 onBeforeUnmount(close);

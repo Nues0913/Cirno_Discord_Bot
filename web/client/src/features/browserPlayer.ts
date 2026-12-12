@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue';
+import { MAX_VOLUME_PERCENT } from '../../../contracts/index';
 import { errorMessage } from '../api/client';
 import type { Song } from './catalog';
 import { coverUrl } from './format';
@@ -18,29 +19,53 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
   const position = ref(0);
   const duration = ref<number | null>(null);
   const volume = ref(75);
+  const nativeOnly = ref(false);
+  const gainNotice = computed(() => nativeOnly.value && volume.value > 100
+    ? '此裝置無法使用 Web Audio 放大音量，目前最高為 100%。' : '');
   const repeat = ref<RepeatMode>('off');
   const shuffled = ref(false);
   const error = ref('');
   let audio: AudioPort | undefined;
+  let audioContext: AudioContext | undefined;
+  let gain: GainNode | undefined;
   let disposed = false;
   let playEpoch = 0;
   let mediaEnabled = true;
   const handlers: Array<[string, EventListener]> = [];
   const media = () => typeof navigator !== 'undefined' ? navigator.mediaSession : undefined;
   const canSeek = computed(() => duration.value != null && duration.value > 0);
+  function applyVolume(live = false) {
+    if (gain && audioContext && live) gain.gain.setTargetAtTime(volume.value / 100, audioContext.currentTime, 0.008);
+    else if (gain) gain.gain.value = volume.value / 100;
+    else if (audio) audio.volume = Math.min(1, volume.value / 100);
+  }
   function wire() {
     if (audio) return audio;
     audio = createAudio();
-    audio.volume = volume.value / 100;
+    if (typeof AudioContext !== 'undefined' && typeof HTMLMediaElement !== 'undefined' && audio instanceof HTMLMediaElement) {
+      try {
+        audioContext = new AudioContext();
+        gain = audioContext.createGain();
+        gain.connect(audioContext.destination);
+        audioContext.createMediaElementSource(audio).connect(gain);
+      } catch {
+        // Devices with no available Web Audio context can still use native playback.
+        void audioContext?.close().catch(() => {});
+        audioContext = undefined;
+        gain = undefined;
+      }
+    }
+    nativeOnly.value = !gain;
+    applyVolume();
     const listen = (event: string, action: () => void) => {
-      const callback: EventListener = () => { if (!disposed) action(); };
+      const callback: EventListener = () => { if (!disposed && current.value) action(); };
       handlers.push([event, callback]); audio!.addEventListener(event, callback);
     };
     listen('timeupdate', () => { position.value = Number.isFinite(audio!.currentTime) ? audio!.currentTime : 0; });
-    listen('loadedmetadata', () => { duration.value = Number.isFinite(audio!.duration) && audio!.duration > 0 ? audio!.duration : null; loading.value = false; });
+    listen('loadedmetadata', () => { duration.value = Number.isFinite(audio!.duration) && audio!.duration > 0 ? audio!.duration : null; });
     listen('playing', () => { paused.value = false; loading.value = false; syncMedia(); });
     listen('pause', () => { paused.value = true; syncMedia(); });
-    listen('waiting', () => { loading.value = true; });
+    listen('waiting', () => { if (!audio!.paused) loading.value = true; });
     listen('ended', () => {
       if (repeat.value === 'one') { audio!.currentTime = 0; void play(); }
       else next();
@@ -85,7 +110,11 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
     mediaEnabled = true;
     const own = ++playEpoch;
     error.value = '';
-    try { await wire().play(); }
+    try {
+      const element = wire();
+      const resume = audioContext && audioContext.state !== 'running' ? audioContext.resume() : undefined;
+      await Promise.all([element.play(), resume]);
+    }
     catch (failure) {
       if (own !== playEpoch || disposed) return;
       error.value = failure instanceof DOMException && failure.name === 'NotAllowedError'
@@ -107,10 +136,11 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
     void play(); syncMedia();
   }
   const makeTrack = (value: Pick<Song, 'id' | 'title' | 'artist'> & { durationSeconds?: number | null }): BrowserTrack => ({ ...value, cover: value.id, key: globalThis.crypto.randomUUID() });
-  function playSong(song: Song) { pending.value = []; history.value = []; start(makeTrack(song), false); }
+  function playSong(song: Song) { pending.value = []; history.value = []; shuffled.value = false; start(makeTrack(song), false); }
   function enqueueSong(song: Song, where: 'last' | 'next' = 'last') { return enqueueSongs([song], where) > 0; }
   /** Adds songs in their given order; returns how many fit under the 100-track limit. */
   function enqueueSongs(songs: Array<Pick<Song, 'id' | 'title' | 'artist'> & { durationSeconds?: number | null }>, where: 'last' | 'next' = 'last') {
+    if (!songs.length || disposed) return 0;
     const room = 100 - pending.value.length + (current.value ? 0 : 1);
     if (room <= 0) { error.value = '瀏覽器待播佇列最多 100 首，請先移除部分歌曲。'; return 0; }
     const tracks = songs.slice(0, room).map(makeTrack);
@@ -151,16 +181,21 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
   }
   function previous() {
     if (position.value > 3 || !history.value.length) { seek(0); return; }
+    if (pending.value.length >= 100) { error.value = '待播佇列已滿，請先移除一首再回上一首。'; return; }
     const track = history.value.pop()!;
     if (current.value) pending.value.unshift(current.value);
     start(track, false);
   }
-  function pause() { ++playEpoch; audio?.pause(); paused.value = true; syncMedia(); }
+  function pause() { ++playEpoch; audio?.pause(); paused.value = true; loading.value = false; syncMedia(); }
   function seek(seconds: number) {
-    if (!audio || !canSeek.value) return;
+    if (!audio || !canSeek.value || !Number.isFinite(seconds)) return;
     audio.currentTime = Math.max(0, Math.min(seconds, duration.value!)); position.value = audio.currentTime;
   }
-  function setVolume(percent: number) { volume.value = Math.max(0, Math.min(100, percent)); if (audio) audio.volume = volume.value / 100; }
+  function setVolume(percent: number) {
+    if (!Number.isFinite(percent)) return;
+    volume.value = Math.max(0, Math.min(MAX_VOLUME_PERCENT, percent));
+    applyVolume(true);
+  }
   function shuffleQueue() {
     for (let index = pending.value.length - 1; index > 0; index--) {
       const to = Math.floor(Math.random() * (index + 1));
@@ -175,14 +210,16 @@ export function useBrowserPlayer(createAudio: () => AudioPort = () => new Audio(
   function stop() {
     ++playEpoch; audio?.pause(); audio?.removeAttribute('src'); audio?.load();
     current.value = null; pending.value = []; history.value = []; position.value = 0; duration.value = null;
-    paused.value = true; loading.value = false; clearMedia();
+    paused.value = true; loading.value = false; shuffled.value = false; error.value = ''; clearMedia();
   }
   function dispose() {
     stop(); disposed = true;
     for (const [event, handler] of handlers) audio?.removeEventListener(event, handler);
     handlers.length = 0; audio = undefined;
+    if (audioContext) void audioContext.close().catch(() => {});
+    audioContext = undefined; gain = undefined;
   }
-  return { current, pending, history, paused, loading, position, duration, volume, repeat, shuffled, error, canSeek,
+  return { current, pending, history, paused, loading, position, duration, volume, gainNotice, repeat, shuffled, error, canSeek,
     play, pause, next, previous, seek, setVolume, playSong, enqueueSong, enqueueSongs, playPlaylist, move, toggleShuffle,
     remove: (index: number) => { pending.value.splice(index, 1); }, clear: () => { pending.value = []; },
     restart: () => { seek(0); void play(); }, stop, dispose, releaseMedia: () => { mediaEnabled = false; clearMedia(); } };

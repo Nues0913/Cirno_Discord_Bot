@@ -85,23 +85,39 @@ export async function getRemoteSong(id: string, options?: { signal?: AbortSignal
     return parseTrack(await response.json());
 }
 
-export async function openRemoteAudio(id: string, controller: AbortController): Promise<Response> {
+export class TemporaryAudioError extends Error {
+    constructor(status: number, readonly retryMs: number) {
+        super(`遠端音檔暫時無法讀取（HTTP ${status}）。`);
+    }
+}
+
+export async function openRemoteAudio(id: string, controller: AbortController,
+    range?: { start: number; ifRange?: string; optional?: boolean }): Promise<Response> {
     if (!UUID.test(id)) throw new UserActionError('遠端歌曲 ID 無效。');
     const { token } = remoteMusicApiSettings();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
+    const handshake = new AbortController();
+    const timeoutError = Object.assign(new Error('遠端音檔連線逾時。'), { code: 'ETIMEDOUT' });
+    const timeout = setTimeout(() => handshake.abort(timeoutError), range?.optional ? 2500 : 15_000).unref();
     try {
         const response = await fetch(url(`v1/songs/${id}/audio`), {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: controller.signal, redirect: 'error'
+            headers: { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'identity',
+                ...(range && { Range: `bytes=${range.start}-` }), ...(range?.ifRange && { 'If-Range': range.ifRange }) },
+            signal: AbortSignal.any([controller.signal, handshake.signal]), redirect: 'error'
         });
-        if (response.status !== 200 || !response.body) {
+        if ((response.status !== 200 && !(range && response.status === 206)) || !response.body) {
             await response.body?.cancel();
             if (response.status === 404) throw new UserActionError('遠端音檔已移除。');
+            if ([429, 502, 503, 504].includes(response.status)) {
+                const seconds = Number(response.headers.get('retry-after'));
+                const delayMs = seconds > 0 ? Math.min(3000, seconds * 1000) : response.status === 429 ? 1000 : 250;
+                throw new TemporaryAudioError(response.status, delayMs);
+            }
             throw new Error(`遠端音檔無法讀取（HTTP ${response.status}）。`);
         }
         return response;
     } catch (error) {
-        if (controller.signal.aborted) throw new Error('遠端音檔連線逾時。');
+        controller.signal.throwIfAborted();
+        handshake.signal.throwIfAborted();
         throw error;
     } finally {
         clearTimeout(timeout);

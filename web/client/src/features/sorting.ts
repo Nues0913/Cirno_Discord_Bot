@@ -31,7 +31,8 @@ type Sortable = { title: string; artist?: string | null; durationSeconds?: numbe
 
 /** Empty values always sink to the end, whichever direction is chosen. */
 function compareOptional<T>(a: T | null | undefined, b: T | null | undefined, compare: (x: T, y: T) => number) {
-  const missingA = a == null || a === ''; const missingB = b == null || b === '';
+  const missingA = a == null || a === '' || Number.isNaN(a);
+  const missingB = b == null || b === '' || Number.isNaN(b);
   if (missingA || missingB) return missingA === missingB ? 0 : missingA ? 1 : -1;
   return compare(a, b);
 }
@@ -53,8 +54,8 @@ export function sortItems<T>(items: readonly T[], key: SortKey, view: (item: T) 
   if (key === 'reverse') return [...items].reverse();
   const compare = compareBy(key);
   if (!compare) return [...items];
-  return items.map((item, index) => ({ item, index }))
-    .sort((a, b) => compare(view(a.item), view(b.item)) || a.index - b.index)
+  return items.map((item, index) => ({ item, index, value: view(item) }))
+    .sort((a, b) => compare(a.value, b.value) || a.index - b.index)
     .map(value => value.item);
 }
 
@@ -79,4 +80,40 @@ export function rememberedSort(name: string, allowed: SortOption[]): SortKey {
 }
 export function rememberSort(name: string, key: SortKey) {
   try { globalThis.localStorage?.setItem(`cirno.sort.${name}`, key); } catch { /* Preference is optional. */ }
+}
+
+/** Each HTTP PATCH moves one entry. Keep a longest subsequence already in relative order.
+ * Playlists are capped at 100 entries, so a quadratic local scan is cheaper than extra round trips. */
+export function playlistMoves(original: string[], target: string[]) {
+  const positions = new Map(original.map((id, index) => [id, index]));
+  if (target.length !== original.length || new Set(target).size !== target.length || target.some(id => !positions.has(id))) {
+    throw new Error('清單歌曲已變更，請重新整理。');
+  }
+  const order = target.map(id => positions.get(id)!);
+  const lengths = order.map(() => 1);
+  const previous = order.map(() => -1);
+  let last = -1;
+  for (let i = 0; i < order.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (order[j]! < order[i]! && lengths[j]! + 1 > lengths[i]!) {
+        lengths[i] = lengths[j]! + 1;
+        previous[i] = j;
+      }
+    }
+    if (last < 0 || lengths[i]! > lengths[last]!) last = i;
+  }
+  const keep = new Set<number>();
+  for (let i = last; i >= 0; i = previous[i]!) keep.add(i);
+  const current = original.slice();
+  const moves: Array<{ entryId: string; position: number }> = [];
+  for (let i = target.length - 1; i >= 0; i--) {
+    if (keep.has(i)) continue;
+    const entryId = target[i]!;
+    current.splice(current.indexOf(entryId), 1);
+    // Insert before the next entry, whose place relative to the suffix is already fixed.
+    const to = i + 1 === target.length ? current.length : current.indexOf(target[i + 1]!);
+    current.splice(to, 0, entryId);
+    moves.push({ entryId, position: to + 1 });
+  }
+  return moves;
 }

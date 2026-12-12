@@ -5,6 +5,8 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { PassThrough } from 'node:stream';
+import { createAudioResource, StreamType } from '@discordjs/voice';
 import { MusicPlayer } from '../dist/features/music/playback/player.js';
 import { PlaybackEngine } from '../dist/features/music/playback/engine.js';
 import { MusicSession } from '../dist/features/music/playback/session.js';
@@ -73,4 +75,97 @@ test('the loading budget is cleared after a stream becomes playable and does not
     t.after(() => { session.clearAudio(); session.lease.release(); });
     await engine.playCurrent(session); await delay(35);
     assert.equal(session.status, 'playing'); assert.equal(signal.aborted, false); assert.equal(disposed, 0);
+});
+
+for (const scenario of ['stalled', 'slow progress']) {
+    test(`buffering with ${scenario} respects both idle and total deadlines`, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+        const stream = new PassThrough({ objectMode: true });
+        let lastInputAt = Date.now();
+        const audio = { resource: createAudioResource(stream, { inputType: StreamType.Opus }),
+            remoteStream: { get lastInputAt() { return lastInputAt; } }, dispose: () => stream.destroy() };
+        const session = new MusicSession({ id: 'voice' }, { active: true }, () => ({ update() {} }));
+        session.connection = { subscribe() {} };
+        session.queue.add({ track: { id: 'slow-track', title: 'test' }, requestedBy: 'User' });
+        t.after(() => session.clearAudio());
+        const errors = [];
+        const engine = new PlaybackEngine({ scheduleAdvance: (_s, _token, _reason, error) => errors.push(error) }, async () => audio);
+        await engine.advance(session, 'finished');
+        t.mock.timers.tick(10_000);
+        lastInputAt = Date.now();
+        t.mock.timers.tick(10_000);
+        assert.equal(errors.length, 0);
+        if (scenario === 'slow progress') {
+            for (let i = 0; i < 3; i++) {
+                lastInputAt = Date.now();
+                t.mock.timers.tick(10_000);
+                assert.equal(errors.length, 0);
+            }
+            lastInputAt = Date.now();
+        }
+        t.mock.timers.tick(10_000);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0].message, /Audio buffering timed out.*slow-track/);
+    });
+}
+
+test('a remote packet gap and live volume changes keep the same player until real EOF', { timeout: 5000 }, async t => {
+    const input = new PassThrough();
+    const resource = createAudioResource(input, { inputType: StreamType.Raw, inlineVolume: true });
+    const audio = { resource, remoteStream: { lastInputAt: Date.now() }, dispose: () => input.destroy() };
+    const session = new MusicSession({ id: 'voice' }, { active: true }, () => ({ update() {} }));
+    const firstPacket = Promise.withResolvers();
+    session.connection = { state: { status: 'ready' }, subscribe(player) { player.subscribe(this); },
+        prepareAudioPacket() { firstPacket.resolve(); }, dispatchAudio() {}, setSpeaking() {} };
+    session.queue.add({ track: { id: 'remote', title: 'gap' }, requestedBy: 'User' });
+    t.after(() => session.clearAudio());
+    const events = [];
+    const finished = Promise.withResolvers();
+    const engine = new PlaybackEngine({ scheduleAdvance(_session, _token, reason) {
+        events.push(reason); finished.resolve();
+    } }, async () => audio);
+    const frame = Buffer.alloc(960 * 2 * 2);
+    for (let i = 0; i < frame.length; i += 2) frame.writeInt16LE(Math.round(1000 * Math.sin(i * 0.05)), i);
+    input.write(frame);
+    await engine.advance(session, 'finished');
+    const player = session.player;
+    await firstPacket.promise;
+    await delay(400); // The library default would end playback after five missing 20 ms packets.
+    assert.equal(resource.playbackDuration, 20);
+    assert.deepEqual(events, []);
+    for (const volume of [100, 300, 500]) {
+        await engine.control(session, 'volume', volume);
+        assert.equal(resource.volume.volume, volume / 100);
+    }
+    assert.equal(session.player, player);
+    assert.equal(session.audio, audio);
+    input.end(frame);
+    await finished.promise;
+    assert.equal(resource.playbackDuration, 40);
+    assert.deepEqual(events, ['finished']);
+});
+
+test('decoder failure, player error and Idle advance once, and an obsolete decoder cannot disturb the new generation', async t => {
+    const session = new MusicSession({ id: 'voice' }, { active: true }, () => ({ update() {} }));
+    session.connection = { subscribe() {} };
+    session.queue.add({ track: { id: 'song', title: 'Song' }, requestedBy: 'User' });
+    t.after(() => session.clearAudio());
+    const events = [], errors = [];
+    const engine = new PlaybackEngine({
+        scheduleAdvance: (_session, generation, reason, error) => events.push({ generation, reason, error })
+    }, async (_track, _volume, fail) => {
+        errors.push(fail);
+        const input = new PassThrough({ objectMode: true });
+        return { resource: createAudioResource(input, { inputType: StreamType.Opus }), dispose: () => input.destroy() };
+    });
+    await engine.advance(session, 'finished');
+    const old = session.generation;
+    await engine.playCurrent(session);
+    errors[0](new Error('stale'));
+    assert.equal(events.length, 0);
+    const failure = new Error('upstream closed');
+    errors[1](failure);
+    session.player.emit('error', new Error('decoder closed'));
+    session.player.emit('idle');
+    assert.deepEqual(events, [{ generation: old + 1, reason: 'error', error: failure }]);
 });

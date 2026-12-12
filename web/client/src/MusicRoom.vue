@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './components/Icon.vue';
 import CoverArt from './components/CoverArt.vue';
 import NameDialog from './components/NameDialog.vue';
@@ -23,12 +23,10 @@ const queueOpen = ref(false);
 const toast = ref<{ message: string; action?: { label: string; run: () => void } } | null>(null);
 const createRequest = ref(0);
 const pendingCreateSongs = ref<string[]>([]);
-const now = ref(Date.now());
 const catalog = useCatalog();
 const playlists = usePlaylists();
 const browser = useBrowserPlayer();
 const discord = useDiscordPlayer();
-let tick: ReturnType<typeof setInterval> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 const isDiscord = computed(() => target.value === 'discord');
@@ -39,16 +37,8 @@ const canControl = computed(() => isDiscord.value ? discord.canControl.value : t
 const canCancel = computed(() => isDiscord.value ? !!discord.snapshot.value && (discord.snapshot.value.canControl || discord.snapshot.value.canPlay) : !!browser.current.value);
 const canPlay = computed(() => isDiscord.value ? discord.canPlay.value : true);
 const duration = computed(() => isDiscord.value ? discord.snapshot.value?.durationSeconds : browser.duration.value);
-const position = computed(() => {
-  if (!isDiscord.value) return browser.position.value;
-  const state = discord.snapshot.value;
-  if (!state) return 0;
-  const observed = Date.parse(state.observedAt);
-  const extra = state.status === 'playing' && Number.isFinite(observed) ? Math.max(0, (now.value - observed) / 1000) : 0;
-  const elapsed = state.elapsedSeconds + extra;
-  return state.durationSeconds ? Math.min(elapsed, state.durationSeconds) : elapsed;
-});
-const volume = computed(() => isDiscord.value ? discord.snapshot.value?.volume ?? 75 : browser.volume.value);
+const position = computed(() => isDiscord.value ? discord.snapshot.value?.elapsedSeconds ?? 0 : browser.position.value);
+const volume = computed(() => isDiscord.value ? discord.pendingVolume.value ?? discord.snapshot.value?.volume ?? 75 : browser.volume.value);
 const repeat = computed(() => isDiscord.value ? discord.snapshot.value?.repeat ?? 'off' : browser.repeat.value);
 const pending = computed(() => isDiscord.value
   ? (discord.snapshot.value?.pending ?? []).map((entry, index) => ({ key: `${discord.snapshot.value?.queueRevision}-${index}`, id: entry.track.id, cover: entry.track.source === 'remote' ? entry.track.id : undefined, title: entry.track.title, artist: entry.track.artist }))
@@ -59,13 +49,20 @@ const context = computed(() => discord.contexts.value.find(value => value.guildI
 const playbackError = computed(() => isDiscord.value ? discord.error.value : browser.error.value);
 /** Durations known from the loaded catalog, used to sort and total playlist entries. */
 const durations = computed(() => new Map(catalog.songs.value.map(song => [song.id, song.durationSeconds])));
+
 const pageTitle = computed(() => ({ library: '曲庫', search: '搜尋', playlists: '我的清單', settings: '設定' })[page.value]);
 
 function notify(message: string, action?: { label: string; run: () => void }) {
   toast.value = { message, action }; clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.value = null; }, action ? 7_000 : 4_000);
 }
-function navigate(value: Page) { page.value = value; if (value === 'library' && catalog.query.value) catalog.search(''); }
+function navigate(value: Page) {
+  if (window.innerWidth < 1400) queueOpen.value = false;
+  page.value = value;
+  window.scrollTo(0, 0);
+  if (value === 'library' && catalog.query.value) catalog.search('');
+  if (value === 'search') void nextTick(() => document.querySelector<HTMLInputElement>('.search-field input')?.focus());
+}
 function shuffled<T>(items: readonly T[]) {
   const copy = [...items];
   for (let index = copy.length - 1; index > 0; index--) { const to = Math.floor(Math.random() * (index + 1)); [copy[index], copy[to]] = [copy[to]!, copy[index]!]; }
@@ -83,13 +80,23 @@ async function playSong(song: Song) {
 async function playMany(songs: Song[], shuffle: boolean) {
   const order = (shuffle ? shuffled(songs) : songs).slice(0, 100);
   if (!order.length) return;
-  if (!isDiscord.value) { browser.playSong(order[0]!); browser.enqueueSongs(order.slice(1)); notify(`正在播放 ${order.length} 首${shuffle ? '（隨機）' : ''}。`); return; }
+  if (!isDiscord.value) {
+    browser.playSong(order[0]!);
+    browser.enqueueSongs(order.slice(1));
+    browser.shuffled.value = shuffle;
+    notify(`正在播放 ${order.length} 首${shuffle ? '（隨機）' : ''}。`);
+    return;
+  }
   if (await discord.command('enqueue', { songIds: order.map(song => song.id), position: 'last' })) notify(`已將 ${order.length} 首加入 Discord 待播佇列${shuffle ? '（隨機）' : ''}。`);
 }
 async function enqueue(songs: Array<Pick<Song, 'id' | 'title' | 'artist'>>, where: 'last' | 'next') {
   const batch = songs.slice(0, 100);
   if (!batch.length) return;
-  if (!isDiscord.value) { if (!browser.enqueueSongs(batch, where)) return; }
+  if (!isDiscord.value) {
+    const added = browser.enqueueSongs(batch, where);
+    if (!added) return;
+    batch.length = added;
+  }
   else if (!await discord.command('enqueue', { songIds: batch.map(song => song.id), position: where })) return;
   const what = batch.length === 1 ? `「${batch[0]!.title}」` : `${batch.length} 首`;
   notify(where === 'next' ? `${what}將在下一首播放。` : `${what}已加入待播佇列。`);
@@ -153,7 +160,11 @@ function setTarget(value: 'discord' | 'browser') {
   target.value = value;
 }
 function control(action: string, fields: Record<string, unknown> = {}) {
-  if (isDiscord.value) { void discord.command(action, fields); return; }
+  if (isDiscord.value) {
+    if (action === 'volume') void discord.setVolume(Number(fields.percent));
+    else void discord.command(action, fields);
+    return;
+  }
   switch (action) {
     case 'pause': browser.pause(); break;
     case 'resume': void browser.play(); break;
@@ -177,8 +188,7 @@ function typing(target: EventTarget | null) {
 function keyboard(event: KeyboardEvent) {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return;
   if (event.key === '/' && !typing(event.target)) {
-    event.preventDefault(); page.value = 'search';
-    setTimeout(() => { document.querySelector<HTMLInputElement>('.search-field input')?.focus(); }, 0);
+    event.preventDefault(); navigate('search');
   } else if (event.key === ' ' && !typing(event.target) && !(event.target instanceof HTMLButtonElement) && current.value && canControl.value && !busy.value) {
     event.preventDefault(); control(playing.value ? 'pause' : 'resume');
   } else if (event.key === 'Escape' && queueOpen.value && !typing(event.target)) queueOpen.value = false;
@@ -187,10 +197,9 @@ watch(() => playlists.selected.value?.id, id => { if (id) page.value = 'playlist
 onMounted(() => {
   void catalog.load(true); void playlists.refresh(); void discord.refreshContexts();
   queueOpen.value = window.innerWidth >= 1400;
-  tick = setInterval(() => { now.value = Date.now(); }, 1_000);
   document.addEventListener('keydown', keyboard);
 });
-onBeforeUnmount(() => { clearInterval(tick); clearTimeout(toastTimer); catalog.dispose(); playlists.dispose(); browser.dispose(); discord.dispose(); document.removeEventListener('keydown', keyboard); });
+onBeforeUnmount(() => { clearTimeout(toastTimer); catalog.dispose(); playlists.dispose(); browser.dispose(); discord.dispose(); document.removeEventListener('keydown', keyboard); });
 </script>
 <template>
   <div class="music-room" :class="{ 'queue-is-open': queueOpen }">
@@ -204,7 +213,7 @@ onBeforeUnmount(() => { clearInterval(tick); clearTimeout(toastTimer); catalog.d
       </nav>
       <div class="sidebar-playlist-heading"><span class="nav-label">你的播放清單</span><button class="icon-button" aria-label="建立播放清單" title="建立播放清單" :disabled="playlists.lists.value.length >= MAX_PLAYLISTS" @click="requestCreate()"><Icon name="plus" :size="16" /></button></div>
       <div class="sidebar-playlists">
-        <button v-for="list in playlists.lists.value" :key="list.id" :class="{ active: page === 'playlists' && playlists.selected.value?.id === list.id }" @click="page = 'playlists'; playlists.open(list.id)">
+        <button v-for="list in playlists.lists.value" :key="list.id" :class="{ active: page === 'playlists' && playlists.selected.value?.id === list.id }" @click="navigate('playlists'); playlists.open(list.id)">
           <CoverArt :seed="list.id" :song-id="list.entries.find(entry => entry.browserPlayable)?.id" :title="list.name" size="sm" /><span class="sidebar-list-text"><span class="truncate">{{ list.name }}</span><span class="sidebar-list-count">{{ list.entries.length }} 首</span></span>
         </button>
         <p v-if="!playlists.lists.value.length" class="muted small">收藏第一份喜歡的旋律。</p>
@@ -226,6 +235,7 @@ onBeforeUnmount(() => { clearInterval(tick); clearTimeout(toastTimer); catalog.d
         </div>
         <p v-if="isDiscord && !discord.contexts.value.length && !discord.contextBusy.value && !discord.error.value" class="notice voice-notice"><Icon name="discord" :size="18" />請先加入一個 Cirno Bot 可見的 Discord 一般語音頻道，再重新整理語音狀態。</p>
         <p v-if="isDiscord && discord.snapshot.value?.notice" class="notice" role="status">{{ discord.snapshot.value.notice }}</p>
+        <p v-if="!isDiscord && browser.gainNotice.value" class="notice" role="status">{{ browser.gainNotice.value }}</p>
         <p v-if="playbackError" class="error" role="alert">{{ playbackError }}</p>
         <p v-if="isDiscord && discord.notice.value" class="notice" role="status">{{ discord.notice.value }}</p>
         <p v-if="page !== 'playlists' && playlists.error.value" class="error" role="alert">{{ playlists.error.value }}</p>
@@ -239,7 +249,7 @@ onBeforeUnmount(() => { clearInterval(tick); clearTimeout(toastTimer); catalog.d
     </div>
     <button v-if="queueOpen" class="queue-scrim" aria-label="關閉待播佇列" @click="queueOpen = false"></button>
     <QueuePanel :open="queueOpen" :title="current?.title" :artist="current?.artist" :current-id="current?.id" :cover-id="coverId" :pending="pending" :target="target" :can-control="canControl" :busy="busy" :playing="playing" @close="queueOpen = false" @clear="control('clear')" @remove="removeQueue" @move="moveQueue" />
-    <PlayerBar :title="current?.title" :artist="current?.artist" :track-id="current?.id" :cover-id="coverId" :playing="playing" :loading="isDiscord ? discord.snapshot.value?.status === 'connecting' : browser.loading.value" :position="position" :duration="duration" :volume="volume" :repeat="repeat" :target="target" :can-control="canControl" :can-cancel="canCancel" :urgent-busy="isDiscord && discord.urgentBusy.value" :has-previous="isDiscord ? !!discord.snapshot.value?.historyCount || position > 0 : !!browser.current.value" :queue-count="pending.length" :queue-open="queueOpen" :busy="busy" :shuffled="!isDiscord && browser.shuffled.value" @toggle="control(playing ? 'pause' : 'resume')" @previous="control('previous')" @next="control('skip')" @restart="control('restart')" @stop="control('stop')" @seek="seconds => control('seek', { seconds })" @volume="percent => control('volume', { percent })" @repeat="cycleRepeat" @shuffle="control('shuffle')" @queue="queueOpen = !queueOpen" @target="setTarget" />
+    <PlayerBar :title="current?.title" :artist="current?.artist" :track-id="current?.id" :cover-id="coverId" :playing="playing" :loading="isDiscord ? discord.snapshot.value?.status === 'connecting' : browser.loading.value" :position="position" :received-at="discord.receivedAt.value" :duration="duration" :volume="volume" :repeat="repeat" :target="target" :can-control="canControl" :can-cancel="canCancel" :urgent-busy="isDiscord && discord.urgentBusy.value" :has-previous="isDiscord ? !!discord.snapshot.value?.historyCount || position > 0 : !!browser.current.value" :queue-count="pending.length" :queue-open="queueOpen" :busy="busy" :shuffled="!isDiscord && browser.shuffled.value" @toggle="control(playing ? 'pause' : 'resume')" @previous="control('previous')" @next="control('skip')" @restart="control('restart')" @stop="control('stop')" @seek="seconds => control('seek', { seconds })" @volume="percent => control('volume', { percent })" @repeat="cycleRepeat" @shuffle="control('shuffle')" @queue="queueOpen = !queueOpen" @target="setTarget" />
     <NameDialog :request="createRequest" title="建立播放清單" :hint="pendingCreateSongs.length ? `建立後會收藏已選的 ${pendingCreateSongs.length} 首歌曲。` : undefined" :busy="playlists.busy.value" @submit="createPlaylist" />
     <div v-if="toast" class="toast" role="status"><Icon name="check" :size="18" /><span>{{ toast.message }}</span><button v-if="toast.action" class="toast-action" @click="toast.action.run(); toast = null">{{ toast.action.label }}</button></div>
   </div>

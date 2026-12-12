@@ -102,7 +102,7 @@ function drop(to: number) {
 
       <ol class="playlist-entries" :class="{ dragging: dragFrom !== null }">
         <li v-for="row in rows" :key="row.entry.entryId" class="playlist-entry" :class="{ 'drop-target': manualOrder && dragOver === row.index && dragFrom !== row.index, 'drop-after': dragFrom !== null && dragFrom < row.index, lifted: dragFrom === row.index, current: row.entry.id === currentId }"
-          :draggable="manualOrder && !busy" @dragstart="dragStart($event, row.index)" @dragend="dragEnd" @dragover.prevent="dragOver = row.index" @dragleave="dragOver === row.index && (dragOver = null)" @drop.prevent="manualOrder && drop(row.index)" @dblclick="canPlay && row.entry.browserPlayable && emit('play', selected, { start: row.index })">
+          :draggable="manualOrder && !busy" @dragstart="dragStart($event, row.index)" @dragend="dragEnd" @dragover.prevent="dragOver = row.index" @dragleave="dragOver === row.index && (dragOver = null)" @drop.prevent="manualOrder && drop(row.index)" @dblclick="canPlay && !($event.target as HTMLElement).closest('button') && row.entry.browserPlayable && emit('play', selected, { start: row.index })">
           <span class="drag-handle" :class="{ off: !manualOrder }" aria-hidden="true"><Icon name="grip" :size="16" /></span>
           <span class="entry-index"><span v-if="row.entry.id === currentId && playing" class="equalizer"><i></i><i></i><i></i></span><template v-else>{{ String(row.index + 1).padStart(2, '0') }}</template></span>
           <CoverArt :seed="row.entry.id" :song-id="row.entry.browserPlayable ? row.entry.id : undefined" :title="row.entry.title" size="sm" />

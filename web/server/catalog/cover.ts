@@ -74,7 +74,7 @@ export function registerCover(app: FastifyInstance, music: MusicClient, guard: A
   }
   function release() { active--; waiting.shift()?.(); }
 
-  async function readCapped(response: Response): Promise<Buffer | null> {
+  async function readCapped(response: Response, idleTimer: NodeJS.Timeout): Promise<Buffer | null> {
     const declared = Number(response.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > MAX_COVER_BYTES) { await response.body?.cancel(); return null; }
     const reader = response.body?.getReader();
@@ -83,6 +83,7 @@ export function registerCover(app: FastifyInstance, music: MusicClient, guard: A
     while (true) {
       const chunk = await reader.read();
       if (chunk.done) break;
+      if (chunk.value.byteLength) idleTimer.refresh();
       size += chunk.value.byteLength;
       if (size > MAX_COVER_BYTES) { await reader.cancel(); return null; }
       chunks.push(chunk.value);
@@ -91,27 +92,30 @@ export function registerCover(app: FastifyInstance, music: MusicClient, guard: A
   }
   async function fetchCover(id: string, previous: Image | undefined): Promise<Entry> {
     await slot();
-    const timeout = AbortSignal.timeout(options.apiTimeoutMs);
+    const idle = new AbortController();
+    const idleTimer = setTimeout(() => idle.abort(), options.apiTimeoutMs).unref();
+    const deadline = AbortSignal.timeout(Math.max(options.apiTimeoutMs, 120_000));
     try {
       if (lifecycle.signal.aborted) throw new WebError(503, 'COVER_UNAVAILABLE', '封面服務已停止。');
       const response = await music.fetch(music.url(`v1/songs/${id}/cover`), {
         headers: { ...music.headers(), accept: 'image/*', ...(previous ? { 'if-none-match': previous.etag } : {}) },
-        signal: AbortSignal.any([timeout, lifecycle.signal]), redirect: 'error',
+        signal: AbortSignal.any([idle.signal, deadline, lifecycle.signal]), redirect: 'error',
       });
+      idleTimer.refresh();
       if (response.status === 304 && previous) { await response.body?.cancel(); return { ...previous, checkedAt: Date.now() }; }
       if (response.status === 404) { await response.body?.cancel(); return { kind: 'missing', checkedAt: Date.now() }; }
       if (response.status !== 200) { await response.body?.cancel(); throw upstreamError(response.status); }
       const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
       // music_server sniffs the bytes already; anything else is treated as "no cover", never forwarded.
       if (!IMAGE_TYPES.has(type)) { await response.body?.cancel(); return { kind: 'missing', checkedAt: Date.now() }; }
-      const body = await readCapped(response);
+      const body = await readCapped(response, idleTimer);
       if (!body?.length) return { kind: 'missing', checkedAt: Date.now() };
       const etag = response.headers.get('etag');
       return { kind: 'image', type, body, etag: etag && etag.length <= 200 && !/[\r\n]/.test(etag) ? etag : `"${id}-${body.length}"`, checkedAt: Date.now() };
     } catch (error) {
       if (error instanceof WebError) throw error;
-      throw new WebError(timeout.aborted ? 504 : 502, 'COVER_UNAVAILABLE', '封面載入失敗或逾時。');
-    } finally { release(); }
+      throw new WebError(idle.signal.aborted || deadline.aborted ? 504 : 502, 'COVER_UNAVAILABLE', '封面載入失敗或逾時。');
+    } finally { clearTimeout(idleTimer); release(); }
   }
   async function resolve(id: string): Promise<Entry> {
     const cached = lookup(id);
@@ -134,6 +138,8 @@ export function registerCover(app: FastifyInstance, music: MusicClient, guard: A
 
   app.get<{ Params: { id: string } }>('/web/api/songs/:id/cover', { schema: { params: object({ id: uuid }) } }, async (request, reply) => {
     await guard.requireSession(request);
+    // Cover requests can queue behind other covers while music is streaming.
+    reply.raw.socket?.setTimeout?.(Math.max(120_000, options.apiTimeoutMs) + 1000);
     const entry = await resolve(request.params.id);
     reply.header('x-content-type-options', 'nosniff');
     if (entry.kind === 'missing') {

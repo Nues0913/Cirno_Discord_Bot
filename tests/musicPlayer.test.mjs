@@ -58,8 +58,11 @@ test('explicit pause/resume are idempotent and exact volume is bounded', async t
     assert.equal(session.status, 'paused');
     await player.control('guild', 'listener', 'resume'); await player.control('guild', 'listener', 'resume');
     assert.equal(session.status, 'playing'); assert.equal(session.pauseTimer, undefined);
-    await player.control('guild', 'listener', 'volume', undefined, 23); assert.equal(session.volume, 23);
-    for (const value of [-1, 101, NaN]) await assert.rejects(player.control('guild', 'listener', 'volume', undefined, value));
+    for (const percent of [0, 23, 100, 300, 500]) {
+        await player.control('guild', 'listener', 'volume', undefined, percent);
+        assert.equal(session.volume, percent);
+    }
+    for (const value of [-1, 501, NaN]) await assert.rejects(player.control('guild', 'listener', 'volume', undefined, value));
 });
 test('next bypasses single-repeat, previous restores history, batch enqueue is atomic', async t => {
     const { player, session, plays } = fixture(t);

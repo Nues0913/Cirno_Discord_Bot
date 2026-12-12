@@ -94,3 +94,49 @@ test('observer setup failure affects only its SSE client and not subsequent Bot 
     assert.equal(command.statusCode, 200);
   } finally { abort.abort(); await fixture.close(); }
 });
+
+test('SSE coalesces updates during an in-flight snapshot and delivers a large queue before the next heartbeat',
+  { timeout: 6000 }, async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let hold = false, volume = 75;
+  const fixture = await apiFixture({ env: { WEB_SSE_RECHECK_MS: '10000' }, bot: { snapshot: async () => {
+    const value = { ...snapshot(), volume };
+    if (hold) { hold = false; started.resolve(); await release.promise; }
+    if (value.volume === 500) {
+      const entry = value.current!;
+      value.pending = Array.from({ length: 100 }, () => ({ ...entry, track: { ...entry.track, title: '曲'.repeat(400) } }));
+    }
+    return value;
+  } } });
+  const abort = new AbortController();
+  try {
+    const origin = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
+    const response = await fetch(`${origin}/web/api/player/${GUILD}/events`, { headers: fixture.headers, signal: abort.signal });
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let text = '';
+    const nextEvent = async () => {
+      while (!text.includes('\n\n')) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        text += value;
+      }
+      const index = text.indexOf('\n\n');
+      const event = text.slice(0, index);
+      text = text.slice(index + 2);
+      return JSON.parse(event.split('data: ')[1]!);
+    };
+    assert.equal((await nextEvent()).volume, 75);
+    const notify = () => { for (const observer of fixture.observers) observer(GUILD); };
+    volume = 100; hold = true; notify();
+    await started.promise;
+    volume = 300; notify(); volume = 500; notify();
+    release.resolve();
+    assert.equal((await nextEvent()).volume, 100);
+    const updated = await nextEvent();
+    assert.equal(updated.volume, 500);
+    assert.equal(updated.pending.length, 100);
+    volume = 0; notify();
+    assert.equal((await nextEvent()).volume, 0);
+  } finally { release.resolve(); abort.abort(); await fixture.close(); }
+});

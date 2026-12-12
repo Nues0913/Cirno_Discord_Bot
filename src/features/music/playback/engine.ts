@@ -3,6 +3,7 @@ import { AudioPlayerStatus, createAudioPlayer, NoSubscriberBehavior } from '@dis
 import type { MusicSession } from './session.js';
 import { loadTrackAudio, type AudioLoader } from './source.js';
 import { logOperationError } from '../../../shared/logging/logOperationError.js';
+import { FRAME_MS } from '../audio/decoder.js';
 
 interface PlaybackEvents {
     end(session: MusicSession, notice: string): void;
@@ -36,24 +37,33 @@ export class PlaybackEngine {
         session.offset = offset;
         session.status = 'connecting';
         session.panel.update();
+        // A broken input can close FFmpeg and the player in the same turn.
+        // Only the first terminal event belongs to this generation.
+        let settled = false;
+        const finish = (error?: Error) => {
+            if (settled || !session.active || session.generation !== token) return;
+            settled = true;
+            clearTimeout(session.bufferingTimer);
+            this.events.scheduleAdvance(session, token, error ? 'error' : 'finished', error);
+        };
         try {
             const loading = new AbortController();
             session.loadController = loading;
             // An idle timeout alone lets a slow drip occupy the guild queue forever.
             // Abort actual I/O and wait for its cleanup, rather than releasing the task early.
-            const timeout = setTimeout(() => loading.abort(new Error('音訊載入超過 60 秒，已取消。')), this.loadTimeoutMs).unref();
+            const timeout = setTimeout(() => loading.abort(new Error(`音訊載入超過 ${this.loadTimeoutMs / 1000} 秒，已取消。`)), this.loadTimeoutMs).unref();
             let audio: Awaited<ReturnType<AudioLoader>>;
             try {
-                audio = await this.loadAudio(entry.track, session.volume,
-                    error => this.events.scheduleAdvance(session, token, 'error', error), loading, offset);
+                audio = await this.loadAudio(entry.track, session.volume, finish, loading, offset);
             } finally { clearTimeout(timeout); }
             if (loading.signal.aborted) { audio.dispose(); loading.signal.throwIfAborted(); }
             if (session.loadController === loading) session.loadController = undefined;
-            if (!session.active || session.generation !== token) { audio.dispose(); return; }
+            if (settled || !session.active || session.generation !== token) { audio.dispose(); return; }
             session.audio = audio;
-            this.attachPlayer(session, token, paused);
+            this.attachPlayer(session, token, paused, finish);
         } catch (error) {
-            if (!session.active || session.generation !== token || session.loadController?.signal.reason === 'control') return;
+            if (settled || !session.active || session.generation !== token || session.loadController?.signal.reason === 'control') return;
+            settled = true;
             logOperationError(error);
             await this.advance(session, 'error');
         }
@@ -80,7 +90,7 @@ export class PlaybackEngine {
             }
             case 'volume': {
                 const volume = Number(value);
-                if (!Number.isInteger(volume) || volume < 0 || volume > 100) throw new UserActionError('音量須介於 0–100。');
+                if (!Number.isInteger(volume) || volume < 0 || volume > 500) throw new UserActionError('音量須介於 0–500。');
                 session.volume = volume; session.audio?.resource.volume?.setVolume(volume / 100); break;
             }
             case 'repeatMode':
@@ -89,7 +99,9 @@ export class PlaybackEngine {
             case 'repeat': session.queue.cycleRepeat(); break;
             case 'shuffle': session.queue.shuffle(); break;
             case 'up': case 'down':
-                session.volume = Math.max(0, Math.min(100, session.volume + (action === 'up' ? 10 : -10)));
+                session.volume = action === 'up'
+                    ? Math.max(session.volume, Math.min(100, session.volume + 10))
+                    : Math.max(0, session.volume - 10);
                 session.audio?.resource.volume?.setVolume(session.volume / 100); break;
             default: throw new Error('未知的播放器操作。');
         }
@@ -104,14 +116,30 @@ export class PlaybackEngine {
             if (session.active && session.status === 'paused') this.events.end(session, '暫停已達 10 分鐘，播放結束。');
         }, 600_000).unref();
     }
-    private attachPlayer(session: MusicSession, token: number, paused: boolean): void {
-        const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    private attachPlayer(session: MusicSession, token: number, paused: boolean, finish: (error?: Error) => void): void {
+        // Discord consumes one packet per 20 ms. Give a remote stream time to resume
+        // after an underrun. Real EOF is still signalled by the resource ending.
+        const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause,
+            ...(session.audio?.remoteStream && { maxMissedFrames: Math.ceil(this.loadTimeoutMs / FRAME_MS) }) } });
         session.player = player;
-        player.once(AudioPlayerStatus.Idle, () => this.events.scheduleAdvance(session, token, 'finished'));
-        player.on('error', error => this.events.scheduleAdvance(session, token, 'error', error));
+        player.once(AudioPlayerStatus.Idle, () => finish());
+        player.on('error', finish);
         const watchBuffering = () => {
             clearTimeout(session.bufferingTimer);
-            session.bufferingTimer = setTimeout(() => this.events.scheduleAdvance(session, token, 'error', new Error('Audio buffering timed out')), 20_000).unref();
+            const started = Date.now();
+            const idleMs = 20_000;
+            const check = () => {
+                if (!session.active || session.generation !== token) return;
+                const lastInput = Math.max(started, session.audio?.remoteStream?.lastInputAt ?? started);
+                // Large embedded artwork may keep the decoder busy consuming input
+                // before the first playable frame. Bound both stalls and slow drips.
+                const deadline = Math.min(lastInput + idleMs, started + this.loadTimeoutMs);
+                const remaining = deadline - Date.now();
+                if (remaining > 0) session.bufferingTimer = setTimeout(check, remaining).unref();
+                else finish(new Error(
+                    `Audio buffering timed out (track ${session.queue.current?.track.id}, waited ${Date.now() - started} ms)`));
+            };
+            check();
         };
         player.on(AudioPlayerStatus.Buffering, () => {
             if (!session.active || session.generation !== token) return;
@@ -127,7 +155,6 @@ export class PlaybackEngine {
             session.panel.update();
         });
         session.connection!.subscribe(player);
-        watchBuffering();
         player.play(session.audio!.resource);
     }
 }

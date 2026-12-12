@@ -4,11 +4,12 @@ import Icon from './Icon.vue';
 const props = defineProps<{ busy: boolean; error: string; registering?: boolean; message?: string }>();
 const emit = defineEmits<{ login: [id: string, password: string]; register: [id: string]; mode: [registering: boolean] }>();
 const id = ref(''); const password = ref('');
-watch(() => props.registering, () => { password.value = ''; });
+const visible = ref(false);
+watch(() => props.registering, () => { password.value = ''; visible.value = false; });
 function submit() {
   if (props.registering) emit('register', id.value.trim());
   else emit('login', id.value.trim(), password.value);
-  password.value = '';
+  password.value = ''; visible.value = false;
 }
 </script>
 <template>
@@ -27,7 +28,10 @@ function submit() {
         <p class="muted">{{ registering ? '輸入 Discord 使用者 ID 建立網站帳號。' : '使用 Discord ID 與網站密碼登入。' }}</p>
         <p v-if="message" class="notice" role="status">{{ message }}</p>
         <label>Discord 使用者 ID<input v-model="id" name="discordId" autocomplete="username" inputmode="numeric" pattern="[0-9]{17,20}" placeholder="輸入 Discord 使用者 ID" :disabled="busy" required /></label>
-        <label v-if="!registering">密碼<input v-model="password" name="password" type="password" autocomplete="current-password" placeholder="輸入密碼" :disabled="busy" required /></label>
+        <div v-if="!registering" class="password-field">
+          <label>密碼<input v-model="password" name="password" :type="visible ? 'text' : 'password'" autocomplete="current-password" placeholder="輸入密碼" :disabled="busy" required /></label>
+          <button type="button" class="text-button" :aria-label="visible ? '隱藏密碼' : '顯示密碼'" :disabled="busy" @click="visible = !visible">{{ visible ? '隱藏' : '顯示' }}</button>
+        </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <button class="primary auth-submit" :disabled="busy" type="submit">{{ busy ? '處理中…' : registering ? '註冊' : '登入' }}<Icon name="arrow" /></button>
         <button class="text-button" type="button" :disabled="busy" @click="emit('mode', !registering)">{{ registering ? '返回登入' : '建立帳號' }}</button>

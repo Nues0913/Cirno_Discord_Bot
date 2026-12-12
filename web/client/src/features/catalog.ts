@@ -1,11 +1,13 @@
-import { ref } from 'vue';
+import { ref, shallowRef } from 'vue';
 import { api, errorMessage, type ApiClient } from '../api/client';
 import type { Song, SongPage } from '../../../contracts/index';
 export type { Song, SongPage } from '../../../contracts/index';
 
 /** One owner for query/cursor state; abort and epoch guard cover ignored cancellation. */
 export function useCatalog(client: ApiClient = api) {
-  const songs = ref<Song[]>([]);
+  const songs = shallowRef<Song[]>([]);
+  const ids = new Set<string>();
+  const cursors = new Set<string>();
   const query = ref('');
   const cursor = ref<string | null>(null);
   const busy = ref(false);
@@ -20,15 +22,20 @@ export function useCatalog(client: ApiClient = api) {
     controller = new AbortController();
     const signal = controller.signal;
     busy.value = true; error.value = '';
-    if (reset) { songs.value = []; cursor.value = null; }
+    if (reset) { songs.value = []; cursor.value = null; ids.clear(); cursors.clear(); }
     const params = new URLSearchParams({ limit: '25', query: query.value.trim() });
     if (!reset && cursor.value) params.set('cursor', cursor.value);
     try {
       const result = await client.request<SongPage>(`/songs?${params}`, { signal });
       if (current !== epoch) return;
-      const existing = new Set(songs.value.map(song => song.id));
-      songs.value.push(...result.items.filter(song => !existing.has(song.id)));
-      cursor.value = result.nextCursor ?? null;
+      const additions = result.items.filter(song => {
+        if (ids.has(song.id)) return false;
+        ids.add(song.id);
+        return true;
+      });
+      songs.value = songs.value.concat(additions);
+      cursor.value = result.nextCursor && !cursors.has(result.nextCursor) ? result.nextCursor : null;
+      if (cursor.value) cursors.add(cursor.value);
     } catch (failure) { if (current === epoch && !signal.aborted) error.value = errorMessage(failure); }
     finally { if (current === epoch) busy.value = false; }
   }

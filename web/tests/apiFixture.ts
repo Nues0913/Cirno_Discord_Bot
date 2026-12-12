@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createWebApp } from '../server/app.js';
 import { openAuthService } from '../server/auth/index.js';
 import { loadWebConfig } from '../server/config/index.js';
-import type { MusicControlPort } from '../server/playback/routes.js';
+import type { MusicControlPort } from '../server/playback/ports.js';
 import type { PlayerSnapshot } from '../contracts/index.js';
 
 export const USER = '123456789012345678';

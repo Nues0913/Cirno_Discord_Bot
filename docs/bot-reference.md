@@ -34,7 +34,7 @@ TESTER_ID=your_discord_user_id
 
 Cirno 的 `TOKEN` 和 `CLIENT_ID` 分別對應 Discord_Bot_LLM 的 `DISCORD_TOKEN` 和 `DISCORD_CLIENT_ID`。兩個後端分別部署，各自連線到 Discord Gateway。Discord_Bot_LLM 負責聊天。Cirno 每次啟動及 `!reload` 都以單筆 `POST` 更新自己的全域指令，並保留其他全域指令。Slash Command 與自動完成依各後端擁有的頂層指令名稱分派，元件與表單依 `customId` 分派。新增互動時，兩邊需使用各自的名稱及 `customId`。
 
-目前 Discord_Bot_LLM 啟動時仍會整批覆寫全域指令，設定 `DISCORD_DEV_GUILD_ID` 時則覆寫該伺服器的指令；它也會回覆未知 Slash Command。共用前需要部署已改為逐筆註冊且會略過未知指令的 LLM 版本。見 [Discord_Bot_LLM 的註冊與事件處理](https://github.com/MiLong9487/Discord_Bot_LLM/blob/2fdb95b975eb30b3438113eee8463957482aa396/src/discord/bot.ts)。
+共用前請確認另一個後端也逐筆註冊指令，並忽略不屬於自己的互動。整批覆寫全域指令可能移除另一個後端註冊的指令。
 
 兩邊啟動後，先確認 `/music` 與 `/status` 都出現在指令選單且每次只收到各自後端的回覆，再由 `TESTER_ID` 指定的帳號送出 `!reload`，重測這兩條指令。提及 Bot 確認聊天由 LLM 回覆，並測試 `/music` 或 `/playlist` 自動完成、播放器按鈕及 `/copymanager add` 表單。
 
@@ -153,7 +153,11 @@ REMOTE_MUSIC_BUFFER_SECONDS=3
 
 `/music play`、`/music library`、`/music reload`、`/playlist add` 及歌曲自動完成在省略 `source` 時都使用遠端曲庫。面板的「選歌」按鈕也固定預設開啟遠端曲庫，即使目前播放的是本地歌曲。明確指定 `source:local` 才會使用本地曲庫；本地與遠端歌曲仍可加入同一佇列及清單，既有收藏依原來源播放。遠端服務未設定或無法使用時會回報錯誤，不會自動切換成本地曲庫。進場音樂維持原本的本地音檔設定。
 
-`REMOTE_MUSIC_MODE=stream`（預設）會邊接收邊播放。M4A（MP4 容器）可能需要回頭讀取檔案，因此即使選擇串流模式，也會自動下載並驗證整首音檔後播放；其他格式不將整首歌存到 Bot 主機。串流模式預設先緩衝約 3 秒解碼後的音訊再開始播放，可用 `REMOTE_MUSIC_BUFFER_SECONDS` 設為 0–10 秒；設大會增加開始播放的等待時間與每條串流的記憶體用量，對持續低於播放速度的網路無法補救。`download` 會先下載並驗證整首音檔，再從暫存檔播放，結束後刪除。下載及 M4A 自動下載使用的暫存目錄預設為 `data/remote-music-cache/`，可用 `REMOTE_MUSIC_CACHE_DIRECTORY` 修改，需預留音檔大小的磁碟空間。下載若連續 15 秒未收到資料，會取消並清理暫存；持續有進度的下載不受 15 秒總時長限制。`/music reload` 預設重新讀取並顯示遠端曲庫；`/music reload source:local` 才會重掃本地。遠端歌曲在 `music_server` 匯入或停用後由 API 即時反映。
+`REMOTE_MUSIC_MODE=stream`（預設）會邊接收邊播放。音檔服務支援 HTTP Range 時，連線中斷或暫停傳送資料時，Bot 會從缺少的第一個位元組續傳，每條串流最多重試兩次。收到第一批資料後，支援續傳的連線首次停滯 2 秒便嘗試重連。後續重試保留較長的等候時間，暫停播放或解碼器暫時無法接收時不會把等待讀取計入逾時。MP3 檔頭含有大型 ID3 標籤（例如內嵌封面）時，Bot 會另外讀取音訊開始播放，並將標籤和音訊依原順序計入整份檔案的 SHA-256 驗證。
+
+串流模式預設先緩衝約 3 秒的 PCM 音訊。音量調整和 Opus 編碼都在緩衝之後，每次處理 20 毫秒的音訊。調音量時不必等緩衝區播完。可用 `REMOTE_MUSIC_BUFFER_SECONDS` 設為 0–10 秒。設定值越大，啟動時要讀取的資料和每條串流的記憶體用量也越多。
+
+M4A（MP4 容器）的索引位於檔頭時也可直接串流。索引位於檔尾或無法從檔頭辨識時，Bot 會下載並驗證整首音檔後播放。`download` 會先下載並驗證整首音檔，再從暫存檔播放，結束後刪除。下載及 M4A 自動下載使用的暫存目錄預設為 `data/remote-music-cache/`，可用 `REMOTE_MUSIC_CACHE_DIRECTORY` 修改，需預留音檔大小的磁碟空間。下載若連續 15 秒未收到資料，會取消並清理暫存；持續有進度的下載不受 15 秒總時長限制。`/music reload` 預設重新讀取並顯示遠端曲庫；`/music reload source:local` 才會重掃本地。遠端歌曲在 `music_server` 匯入或停用後由 API 即時反映。
 
 
 ## 複製文管理

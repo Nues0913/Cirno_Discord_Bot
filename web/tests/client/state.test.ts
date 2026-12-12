@@ -218,3 +218,88 @@ test('STOP runs while enqueue is pending and a late enqueue response cannot resu
   enqueue.resolve(json({ snapshot: snapshot({ status: 'connecting', observedAt: '2026-10-10T00:00:01.000Z' }) })); await task;
   assert.deepEqual(actions, ['enqueue', 'stop']); assert.equal(player.snapshot.value?.sessionId, null); assert.equal(player.snapshot.value?.status, 'idle'); player.dispose();
 });
+
+test('pagination drops repeated songs and terminates on a repeated cursor', async () => {
+  let calls = 0;
+  const catalog = useCatalog(createApiClient(async () => json({
+    items: [song('first'), song(calls++ ? 'last' : 'first')], nextCursor: 'loop',
+  })));
+  await catalog.load(true);
+  await catalog.loadAll();
+  assert.equal(calls, 2);
+  assert.deepEqual(catalog.songs.value.map(item => item.id), ['first', 'last']);
+  assert.equal(catalog.cursor.value, null);
+  catalog.dispose();
+});
+
+test('a late failed refresh cannot remove a live player or rewind its volume', async () => {
+  const events = new MockEvents();
+  const pending = deferred<Response>();
+  let initial = true;
+  const client = createApiClient(async () => initial ? json(snapshot()) : pending.promise);
+  const player = useDiscordPlayer(client, () => events);
+  await player.selectGuild('guild'); initial = false;
+  const queue = player.snapshot.value?.pending;
+  const task = player.refresh();
+  events.emit(snapshot({ volume: 500, observedAt: '2026-10-10T00:00:01.000Z' }));
+  pending.reject(new Error('disconnected'));
+  await task;
+  assert.equal(player.snapshot.value?.volume, 500);
+  assert.equal(player.snapshot.value?.pending, queue);
+  assert.equal(player.error.value, '');
+  player.dispose();
+});
+
+test('changing guilds clears pending volume and ignores a delayed command for the previous guild', async () => {
+  const delayed = deferred<Response>();
+  const client = createApiClient(async (url, init) => init?.method === 'POST' ? delayed.promise :
+    json(snapshot({ guildId: String(url).endsWith('/second') ? 'second' : 'guild' })));
+  const player = useDiscordPlayer(client, () => new MockEvents());
+  await player.selectGuild('guild');
+  const task = player.setVolume(500);
+  assert.equal(player.pendingVolume.value, 500);
+  await player.selectGuild('second');
+  assert.equal(player.busy.value, false);
+  assert.equal(player.pendingVolume.value, undefined);
+  delayed.resolve(json({ snapshot: snapshot({ volume: 500 }) }));
+  await task;
+  assert.equal(player.snapshot.value?.guildId, 'second');
+  assert.equal(player.snapshot.value?.volume, 75);
+  player.dispose();
+});
+
+test('playlist writes reuse the returned revision and obsolete refreshes cannot undo it or survive logout', async () => {
+  const list: Playlist = { id: 'music', ownerId: 'user', name: 'Old', revision: 1, entries: [] };
+  const updated = { ...list, name: 'New', revision: 2 };
+  let reads = 0;
+  const pending = [deferred<Response>(), deferred<Response>()];
+  const player = usePlaylists(createApiClient(async (_url, init) => init?.method === 'PATCH' ?
+    json(updated) : pending[reads++]!.promise));
+  player.lists.value = [list]; player.selected.value = list;
+  const first = player.refresh();
+  await player.rename(list, updated.name);
+  assert.equal(reads, 1);
+  pending[0]!.resolve(json({ items: [list] })); await first;
+  assert.deepEqual(player.selected.value, updated);
+  assert.deepEqual(player.lists.value, [updated]);
+  const second = player.refresh();
+  player.dispose();
+  pending[1]!.resolve(json({ items: [updated] })); await second;
+  assert.deepEqual(player.lists.value, []);
+  assert.equal(player.selected.value, null);
+});
+
+test('native playback exposes its gain limit and ignores late load events after stopping', () => {
+  const audio = new MockAudio();
+  const player = useBrowserPlayer(() => audio);
+  player.playSong(song('native'));
+  player.setVolume(500);
+  assert.equal(audio.volume, 1); assert.match(player.gainNotice.value, /100%/);
+  player.setVolume(0);
+  assert.equal(audio.volume, 0); assert.equal(player.gainNotice.value, '');
+  player.stop();
+  for (const event of ['waiting', 'playing', 'error', 'ended']) audio.dispatchEvent(new Event(event));
+  assert.equal(player.paused.value, true); assert.equal(player.loading.value, false);
+  assert.equal(player.error.value, ''); assert.equal(player.current.value, null);
+  player.dispose();
+});

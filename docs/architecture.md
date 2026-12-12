@@ -1,6 +1,6 @@
 # Bot 模組架構
 
-以 `dev` 的行為與跨庫契約為基礎，依 pragmatic-modular-architecture skill 拆分。這次允許重新規劃目錄，因此把混合職責的 `lib/` 改成按功能組織；小型 ping/pong 指令保留直接實作。
+Bot 依功能劃分模組。指令負責 Discord 互動入口，音訊、佇列與資料存取各自有獨立的實作與測試。
 
 ```text
 src/
@@ -38,13 +38,19 @@ src/
 
 個人選單有獨立 registry，最多 1,000 份、有效 15 分鐘。`!reload` 只掃描真正的 `commands/*/index`，所有模組成功載入後才替換指令集合；成功重載會更新音樂／清單的指令處理入口、清除個人音樂選單，保留播放 session。被入口靜態引用的底層模組仍需重新啟動才能更新；重構部署必須完整 build 並重啟。
 
+## 音訊處理
+
+- `playback/source.ts` 依歌曲來源和設定選擇載入方式。`audio/remoteTransfer.ts` 管理 HTTP 傳輸、逾時與 Range 續傳。`audio/verifiedAudio.ts` 按檔案順序計算雜湊，並處理大型 ID3 標籤。
+- `audio/remoteAudio.ts` 判斷 M4A 索引位置，處理串流與暫存檔的生命週期。本地與遠端音檔共用 `audio/decoder.ts`，由 FFmpeg 解碼成 PCM，先緩衝再以 20 毫秒為單位調整音量並編碼為 Opus。
+- `playback/engine.ts` 管理每次播放的事件。即使串流、解碼器與播放器接連結束，同一首歌也只會觸發一次佇列推進。
+
 ## 資料與行為
 
-HTTP 路徑、Discord 指令定義、專用金鑰及公開 JSON 欄位沿用 dev。Bot 的個人清單仍只存 Server，連線或 409 失敗不重試覆蓋，也不切換到本地儲存。
+Bot 的個人清單仍只存 Server，連線或 409 失敗不重試覆蓋，也不切換到本地儲存。
 
 播放清單時才解析歌曲可用性，各來源獨立處理。純遠端或空清單不掃描本地目錄；混合清單共用一次本地載入，遠端查詢可同時進行。本地掃描失敗會記錄錯誤，將本地項目列為暫時不可用，不使用失敗掃描前的快取，也不阻止遠端項目解析。可播放項目維持原順序及重複收藏，不可用項目仍保留於 Server。
 
-這次修正的行為：清單 rename/add/remove/move 會提交**指令實際讀到的 revision**，不在寫入前另讀最新 revision。Store 的選用 expectedRevision 支援既有獨立呼叫者；Discord 指令一律提供已讀版本。刪除確認按鈕繼續帶確認時的版本。
+清單 rename/add/remove/move 會提交**指令實際讀到的 revision**，不在寫入前另讀最新 revision。Store 的選用 expectedRevision 支援既有獨立呼叫者；Discord 指令一律提供已讀版本。刪除確認按鈕繼續帶確認時的版本。
 
 複製文維持根目錄 `data/copyessay.json`、既有 ID 與 JSON 格式。單一程序內寫入排隊，透過同目錄暫存檔及 rename 原子替換；不宣稱支援多個 Bot 程序同時寫同一 JSON。日誌維持根目錄 `logs/`。建置先清除 dist，避免搬檔後殘留舊入口。
 
@@ -75,3 +81,5 @@ node scripts/test-playlist-server.mjs ../music_server/api
 網站組裝入口擁有 Bot 與認證 DB；Fastify `close` 只清理網站的請求、串流與訂閱。正常合併停止先關閉網站及認證 DB，再停止 Bot；啟動中的 Bot 使用獨立取消 signal，避免網站清理前提早拆掉已就緒的 Bot。網站已捕捉的啟動／請求失敗保留 Bot。同程序的致命崩潰、事件迴圈卡住與記憶體耗盡仍會影響 Bot；可選父程序只監督心跳，不再登入另一個 Bot。
 
 移除網站時改回根目錄啟動指令並移除 `web/` 即可，Bot 中立能力可保留。實際隔離建置、故障注入及相容性結果見[測試紀錄](testing.md)，網站安裝／持久資料／部署／回退見 [`web/README.md`](../web/README.md)，核准設計見[計劃書](計劃書.md)。
+
+網站的 `server/playback/ports.ts` 定義與 Bot 溝通的介面。`routes.ts` 負責指令去重、版本檢查與取消，`events.ts` 管理 SSE 訂閱、狀態合併與連線清理。瀏覽器播放的 HTTP 續傳由 `server/catalog/mediaBody.ts` 處理，獨立於 Discord 的音訊解碼。網頁播放器和網站 API 共用 `web/contracts/index.ts` 的音量上限。

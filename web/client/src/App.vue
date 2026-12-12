@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { defineAsyncComponent, onMounted, ref } from 'vue';
 import AuthScreen from './components/AuthScreen.vue';
-import MusicRoom from './MusicRoom.vue';
 import { useAuth } from './features/auth';
 
 const auth = useAuth();
+const MusicRoom = defineAsyncComponent(() => import('./MusicRoom.vue'));
 const message = ref('');
 const registering = ref(false);
 onMounted(() => { void auth.restore(); });

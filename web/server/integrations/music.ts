@@ -58,6 +58,8 @@ export class MusicClient {
   private readonly active = new Set<AbortController>();
   private readonly lifecycle = new AbortController();
   private nextMetadataAt = 0;
+  // Only trusted catalogue fields are reused. Playlist writes and explicit GETs still read the origin.
+  private readonly recentSongs = new Map<string, { song: Song; expires: number }>();
   constructor(options: MusicClientOptions) {
     this.library = normalizeLibrary(options.baseUrl);
     this.token = options.token;
@@ -68,7 +70,7 @@ export class MusicClient {
   headers(owner?: string): Record<string, string> {
     return { authorization: `Bearer ${this.token}`, ...(owner ? { 'x-discord-user-id': owner } : {}) };
   }
-  dispose(): void { this.lifecycle.abort(); for (const controller of this.active) controller.abort(); this.active.clear(); }
+  dispose(): void { this.lifecycle.abort(); this.recentSongs.clear(); for (const controller of this.active) controller.abort(); this.active.clear(); }
   async request(path: string, options: { method?: string; owner?: string; body?: unknown; query?: URLSearchParams; signal?: AbortSignal } = {}): Promise<unknown> {
     if (this.active.size >= 64) throw new WebError(503, 'MUSIC_BUSY', '曲庫查詢等待已達上限，請稍後重試。');
     const controller = new AbortController();
@@ -111,7 +113,14 @@ export class MusicClient {
     if (!Array.isArray(page.items) || page.items.length > 25 || page.nextCursor !== null && !idRegex.test(String(page.nextCursor))) {
       throw new WebError(502, 'INVALID_MUSIC_RESPONSE', '曲庫回傳搜尋資料無效。');
     }
-    return { items: page.items.map(parseSong), nextCursor: page.nextCursor as string | null };
+    const items = page.items.map(parseSong);
+    const expires = Date.now() + 15_000;
+    for (const song of items) {
+      this.recentSongs.delete(song.id);
+      this.recentSongs.set(song.id, { song, expires });
+    }
+    while (this.recentSongs.size > 200) this.recentSongs.delete(this.recentSongs.keys().next().value!);
+    return { items, nextCursor: page.nextCursor as string | null };
   }
   async song(songId: string, signal?: AbortSignal): Promise<Song> {
     const effectiveSignal = signal ? AbortSignal.any([signal, this.lifecycle.signal]) : this.lifecycle.signal;
@@ -125,6 +134,7 @@ export class MusicClient {
       try { await delay(wait, undefined, { signal: effectiveSignal }); }
       catch { throw new WebError(504, 'MUSIC_TIMEOUT', '曲庫請求已取消或逾時。'); }
     }
+    this.recentSongs.delete(songId);
     const song = parseSong(await this.request(`v1/songs/${songId}`, { signal: effectiveSignal }));
     if (song.id !== songId) throw new WebError(502, 'INVALID_MUSIC_RESPONSE', '曲庫回傳歌曲資料不一致。');
     return song;
@@ -158,14 +168,26 @@ export class MusicClient {
     const result = await this.request(`v1/playlists${path}`, { owner, method, body, signal });
     return result === undefined ? undefined : this.playlist(result, owner);
   }
-  async storedTracks(songIds: string[], signal?: AbortSignal): Promise<StoredTrack[]> {
-    const tracks: StoredTrack[] = [];
-    // Small bounded batches avoid exhausting the shared event loop / connection pool.
-    for (let offset = 0; offset < songIds.length; offset += 4) {
-      const songs = await Promise.all(songIds.slice(offset, offset + 4).map(songId => this.song(songId, signal)));
-      tracks.push(...songs.map(song => ({ source: 'remote' as const, id: song.id, title: song.title,
-        ...(song.artist ? { artist: song.artist } : {}), library: this.library })));
+  /** Resolve each ID once per operation. Preserve order and intentional duplicates in the result. */
+  async resolveSongs(songIds: string[], signal?: AbortSignal, purpose: 'playback' | 'playlist' = 'playback'): Promise<Song[]> {
+    if (signal?.aborted || this.lifecycle.signal.aborted) throw new WebError(504, 'MUSIC_TIMEOUT', '曲庫請求已取消或逾時。');
+    const ids: string[] = [];
+    const resolved = new Map<string, Song>();
+    const now = Date.now();
+    for (const id of new Set(songIds)) {
+      const recent = purpose === 'playback' && this.recentSongs.get(id);
+      if (recent && recent.expires > now) resolved.set(id, recent.song);
+      else ids.push(id);
     }
-    return tracks;
+    for (let offset = 0; offset < ids.length; offset += 4) {
+      const batch = await Promise.all(ids.slice(offset, offset + 4).map(id => this.song(id, signal)));
+      for (const song of batch) resolved.set(song.id, song);
+    }
+    return songIds.map(id => resolved.get(id)!);
+  }
+  async storedTracks(songIds: string[], signal?: AbortSignal): Promise<StoredTrack[]> {
+    const songs = await this.resolveSongs(songIds, signal, 'playlist');
+    return songs.map(song => ({ source: 'remote', id: song.id, title: song.title,
+      ...(song.artist ? { artist: song.artist } : {}), library: this.library }));
   }
 }

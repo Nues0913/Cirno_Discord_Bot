@@ -2,6 +2,7 @@ export class WebError extends Error {
   constructor(readonly statusCode: number, readonly code: string, message: string) { super(message); }
 }
 
+export const snowflake = { type: 'string', pattern: '^[0-9]{17,20}$' };
 export const uuidPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 export const uuid = { type: 'string', pattern: uuidPattern };
 export const revision = { type: 'integer', minimum: 1, maximum: 2_147_483_647 };

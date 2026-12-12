@@ -18,7 +18,9 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     const cancel = () => controller.abort(options.signal?.reason);
     if (options.signal?.aborted) cancel();
     else options.signal?.addEventListener('abort', cancel, { once: true });
-    const timeout = setTimeout(() => controller.abort(new DOMException('請求逾時，請重新取得狀態後再試。', 'TimeoutError')), 25_000);
+    // Playback commands can wait for remote metadata and the voice connection (default 30 s).
+    const deadlineMs = path.endsWith('/commands') ? 35_000 : 25_000;
+    const timeout = setTimeout(() => controller.abort(new DOMException('請求逾時，請重新取得狀態後再試。', 'TimeoutError')), deadlineMs);
     try {
       const method = options.method ?? 'GET';
       const headers: Record<string, string> = { Accept: 'application/json' };

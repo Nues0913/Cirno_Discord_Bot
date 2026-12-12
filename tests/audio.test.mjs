@@ -6,6 +6,7 @@ import { mkdtemp, readFile, readdir, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import ffmpeg from 'ffmpeg-static';
 import { createLocalAudio } from '../dist/features/music/audio/localAudio.js';
 import { createRemoteStreamAudio, createRemoteDownloadedAudio } from '../dist/features/music/audio/remoteAudio.js';
@@ -98,4 +99,48 @@ test('stream mode plays and seeks non-faststart M4A through a verified temporary
     // Disposal removes the complete file asynchronously; the failed verification also cleans its part.
     for (let retry = 0; retry < 100 && (await readdir(cache)).length; retry++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual(await readdir(cache), []);
+});
+
+test('front-indexed M4A produces Opus packets before the HTTP response finishes', { timeout: 15000 }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'cirno-faststart-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, 'test.m4a');
+    const encoded = spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=20',
+        '-c:a', 'aac', '-movflags', '+faststart', '-y', path]);
+    assert.equal(encoded.status, 0, encoded.stderr.toString());
+    const bytes = await readFile(path);
+    const split = Math.floor(bytes.length * 0.8);
+    let finish, requests = 0;
+    const server = createServer((_req, res) => {
+        requests++;
+        res.writeHead(200, { 'content-type': 'audio/mp4', 'content-length': bytes.length });
+        res.write(bytes.subarray(0, 6));
+        setTimeout(() => res.write(bytes.subarray(6, split)), 20);
+        finish = () => res.end(bytes.subarray(split));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+    const previousUrl = process.env.REMOTE_MUSIC_API_URL;
+    process.env.REMOTE_MUSIC_API_URL = `http://127.0.0.1:${server.address().port}/`;
+    const previousToken = process.env.REMOTE_MUSIC_API_TOKEN;
+    process.env.REMOTE_MUSIC_API_TOKEN = 'faststart-test';
+    t.after(() => {
+        for (const [key, value] of [['REMOTE_MUSIC_API_URL', previousUrl], ['REMOTE_MUSIC_API_TOKEN', previousToken]]) {
+            if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+    });
+    const track = { source: 'remote', id: '00000000-0000-4000-8000-000000000003', title: 'faststart',
+        mimeType: 'audio/mp4', byteSize: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const controller = new AbortController();
+    const watchdog = setTimeout(() => controller.abort(), 8000);
+    t.after(() => clearTimeout(watchdog));
+    const errors = [];
+    const audio = await createRemoteStreamAudio(track, 70, error => errors.push(error), controller);
+    t.after(() => audio.dispose());
+    await once(audio.resource.playStream, 'readable', { signal: controller.signal });
+    assert.ok(audio.resource.playStream.readableLength > 0);
+    finish();
+    for await (const packet of audio.resource.playStream) assert.ok(packet.length);
+    assert.equal(requests, 1);
+    assert.deepEqual(errors, []);
 });

@@ -20,7 +20,8 @@ const selection = ref(new Set<string>());
 const selectedSongs = computed(() => visible.value.filter(song => selection.value.has(song.id)));
 const allSelected = computed(() => visible.value.length > 0 && selectedSongs.value.length === visible.value.length);
 const selectionMode = computed(() => selection.value.size > 0);
-watch(() => props.query, () => { selection.value = new Set(); });
+watch(() => props.query, clearSelection);
+watch(sort, () => { anchor = null; });
 // Drop ids that are no longer listed (new search, reset) so batch actions never act on hidden rows.
 watch(() => props.songs, songs => {
   const present = new Set(songs.map(song => song.id));
@@ -37,7 +38,7 @@ function toggle(song: Song, index: number, event?: MouseEvent) {
   } else on ? next.add(song.id) : next.delete(song.id);
   anchor = index; selection.value = next;
 }
-function toggleAll() { selection.value = allSelected.value ? new Set() : new Set(visible.value.map(song => song.id)); }
+function toggleAll() { anchor = null; selection.value = allSelected.value ? new Set() : new Set(visible.value.map(song => song.id)); }
 function clearSelection() { selection.value = new Set(); anchor = null; }
 
 function headerSort(column: 'title' | 'artist' | 'duration') {
@@ -69,12 +70,12 @@ function batch(action: 'play' | 'shuffle' | 'next' | 'last') {
       </div>
       <div class="hero-actions">
         <button class="primary" :disabled="!canPlay || !songs.length" @click="emit('playMany', visible.slice(0, 100), false)"><Icon name="play" :size="15" />播放全部</button>
-        <button class="secondary" :disabled="!canPlay || !songs.length" @click="emit('playMany', visible.slice(0, 100), true)"><Icon name="shuffle" :size="15" />隨機播放</button>
+        <button class="secondary" :disabled="!canPlay || !songs.length" @click="emit('playMany', visible, true)"><Icon name="shuffle" :size="15" />隨機播放</button>
       </div>
     </header>
 
     <div class="list-toolbar">
-      <label class="search-field"><Icon name="search" :size="19" /><span class="sr-only">搜尋歌曲名稱或演出者</span><input :value="query" type="search" placeholder="搜尋歌曲名稱或演出者…" @input="emit('search', ($event.target as HTMLInputElement).value)" /><button v-if="query" class="icon-button clear-search" type="button" aria-label="清除搜尋" @click="emit('search', '')"><Icon name="close" :size="15" /></button><kbd v-else>/</kbd></label>
+      <label class="search-field"><Icon name="search" :size="19" /><span class="sr-only">搜尋歌曲名稱或演出者</span><input :value="query" type="search" maxlength="200" aria-label="搜尋歌曲名稱或演出者" placeholder="搜尋歌曲名稱或演出者…" @input="emit('search', ($event.target as HTMLInputElement).value)" /><button v-if="query" class="icon-button clear-search" type="button" aria-label="清除搜尋" @click="emit('search', '')"><Icon name="close" :size="15" /></button><kbd v-else>/</kbd></label>
       <label class="sort-select"><Icon name="sort" :size="17" /><span class="sr-only">排序方式</span><select v-model="sort" aria-label="排序方式"><option v-for="option in catalogSorts" :key="option.key" :value="option.key">{{ option.label }}</option></select><Icon name="down" :size="13" /></label>
     </div>
     <p v-if="sort !== 'default' && hasMore" class="sort-hint"><Icon name="sort" :size="14" />排序只套用在已載入的 {{ songs.length }} 首。<button class="text-button" :disabled="busy" @click="emit('loadAll')">載入全部後排序</button></p>
@@ -100,7 +101,7 @@ function batch(action: 'play' | 'shuffle' | 'next' | 'last') {
         <span role="columnheader" :aria-sort="ariaSort('duration')"><button class="sort-head" :class="{ on: sort.startsWith('duration') }" aria-label="時長" @click="headerSort('duration')"><Icon name="clock" :size="14" /><Icon v-if="sort.startsWith('duration')" :name="sort === 'duration-desc' ? 'down' : 'up'" :size="12" /></button></span>
         <span class="sr-only" role="columnheader">操作</span>
       </div>
-      <div v-for="(song, index) in visible" :key="song.id" class="song-row" :class="{ selected: selection.has(song.id), current: song.id === currentId }" role="row" @dblclick="canPlay && emit('play', song)">
+      <div v-for="(song, index) in visible" :key="song.id" v-memo="[song, index, lists, canPlay, selection.has(song.id), song.id === currentId, song.id === currentId && playing]" class="song-row" :class="{ selected: selection.has(song.id), current: song.id === currentId }" role="row" @dblclick="canPlay && !($event.target as HTMLElement).closest('button, input, .menu-anchor') && emit('play', song)">
         <span class="select-cell" role="cell"><input type="checkbox" :checked="selection.has(song.id)" :aria-label="`選取 ${song.title}`" @click="toggle(song, index, $event)" /></span>
         <div class="row-number" role="cell"><span>{{ song.id === currentId && playing ? '' : String(index + 1).padStart(2, '0') }}</span><span v-if="song.id === currentId && playing" class="equalizer"><i></i><i></i><i></i></span><button class="icon-button row-play" :aria-label="`播放 ${song.title}`" :disabled="!canPlay" @click="emit('play', song)"><Icon name="play" :size="15" /></button></div>
         <div class="song-title-cell" role="cell"><CoverArt :seed="song.id" :song-id="song.id" :title="song.title" size="sm" /><div class="truncate"><span class="song-name" :title="song.title">{{ song.title }}</span><span class="mobile-artist">{{ fallbackArtist(song.artist) }}</span></div></div>

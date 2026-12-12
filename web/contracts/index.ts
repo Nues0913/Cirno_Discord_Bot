@@ -42,6 +42,7 @@ export interface VoiceContext {
   channelName: string;
   botChannelId: string | null;
 }
+export const MAX_VOLUME_PERCENT = 500;
 export type RepeatMode = 'off' | 'one' | 'all';
 export interface PlaybackTrack {
   id: string;

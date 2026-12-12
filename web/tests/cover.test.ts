@@ -6,6 +6,26 @@ const OTHER = '44444444-4444-4444-8444-444444444444';
 const BAD = '55555555-5555-4555-8555-555555555555';
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
+test('cover body may outlast the header timeout while bytes are arriving', async () => {
+  const fixture = await apiFixture({ fetch: async (_input, init) => {
+    let sent = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        init?.signal?.throwIfAborted();
+        controller.enqueue(PNG.subarray(sent, sent + 2));
+        sent += 2;
+        if (sent >= PNG.length) controller.close();
+      },
+    }), { headers: { 'content-type': 'image/png' } });
+  } });
+  try {
+    const result = await fixture.app.inject({ method: 'GET', url: `/web/api/songs/${SONG}/cover`, headers: fixture.headers });
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(result.rawPayload, PNG);
+  } finally { await fixture.close(); }
+});
+
 function coverServer() {
   const calls: Array<{ path: string; ifNoneMatch: string | null; auth: string | null }> = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
